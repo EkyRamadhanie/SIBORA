@@ -328,12 +328,14 @@ class PaymentController extends Controller
                 'quantity' => 1,
                 'name' => 'Tagihan SIBORA ' . $transaction->kode_booking,
             ]],
-            'customer_details' => [
+            'customer_details' => array_filter([
                 'first_name' => $customerFirstName,
                 'last_name' => $customerLastName,
                 'email' => $transaction->email_penyewa,
-                'phone' => $transaction->no_hp_penyewa,
-            ],
+                'phone' => ($transaction->no_hp_penyewa && $transaction->no_hp_penyewa !== '-')
+                    ? $transaction->no_hp_penyewa
+                    : null,
+            ], fn ($value) => $value !== null && $value !== ''),
             'enabled_payments' => [$enabledPayment[$payment->metode]],
             'callbacks' => [
                 'finish' => $finishUrl,

@@ -60,6 +60,7 @@ class VenueController extends Controller
             ->whereHas('transaksi', fn ($q) => $q->blockingReservation())
             ->orderBy('jam_mulai')->get();
 
+        $now = now();
         $opening = Carbon::parse($date.' '.$venue->jam_buka);
         $closing = Carbon::parse($date.' '.$venue->jam_tutup);
         $slots = [];
@@ -70,7 +71,12 @@ class VenueController extends Controller
                 Carbon::parse($date.' '.$booking->jam_mulai)->lt($end)
                 && Carbon::parse($date.' '.$booking->jam_selesai)->gt($cursor)
             );
-            $slots[] = ['jam_mulai' => $cursor->format('H:i'), 'jam_selesai' => $end->format('H:i'), 'status' => $busy ? 'dipesan' : 'tersedia'];
+            $past = $cursor->lte($now);
+            $slots[] = [
+                'jam_mulai' => $cursor->format('H:i'),
+                'jam_selesai' => $end->format('H:i'),
+                'status' => $busy ? 'dipesan' : ($past ? 'lewat' : 'tersedia'),
+            ];
         }
 
         return response()->json([

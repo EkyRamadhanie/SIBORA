@@ -586,11 +586,21 @@
                     head.innerHTML = '<tr><th style="width:100px">Jam</th><th>Status</th><th>Aksi</th></tr>';
                 if (body) {
                     const slots = data.slots || [];
+                    const clockNow = new Date();
+                    const nowMinutes = clockNow.getHours() * 60 + clockNow.getMinutes();
+                    const isToday = date === todayIso();
+                    let availableCount = 0;
                     body.innerHTML = slots.map((slot) => {
-                        const available = slot.status === 'tersedia';
-                        return `<tr><td class="time-label">${esc(timePretty(slot.jam_mulai))}</td><td><span class="schedule-slot-status ${available ? 'is-available' : 'is-booked'}">${available ? 'Tersedia' : 'Dipesan'}</span></td><td>${available ? `<button type="button" class="btn-venue-booking" data-action="schedule-book" data-venue-id="${esc(id)}" data-date="${esc(date)}" data-time="${esc(String(slot.jam_mulai).slice(0, 5))}" style="padding:7px 12px">Pilih</button>` : '—'}</td></tr>`;
+                        const start = String(slot.jam_mulai).slice(0, 5);
+                        const [hours, minutes] = start.split(':').map(Number);
+                        const isBooked = slot.status === 'dipesan';
+                        const isPast = slot.status === 'lewat' || (isToday && (hours * 60 + minutes <= nowMinutes));
+                        const available = !isBooked && !isPast && slot.status === 'tersedia';
+                        if (available) availableCount += 1;
+                        const statusClass = available ? 'is-available' : (isBooked ? 'is-booked' : 'is-past');
+                        const statusText = available ? 'Tersedia' : (isBooked ? 'Dipesan' : 'Waktu lewat');
+                        return `<tr><td class="time-label">${esc(timePretty(slot.jam_mulai))}</td><td><span class="schedule-slot-status ${statusClass}">${statusText}</span></td><td>${available ? `<button type="button" class="btn-venue-booking" data-action="schedule-book" data-venue-id="${esc(id)}" data-date="${esc(date)}" data-time="${esc(start)}" style="padding:7px 12px">Pilih</button>` : '—'}</td></tr>`;
                     }).join('') || '<tr><td colspan="3" class="schedule-empty-state">Tidak ada slot jadwal untuk tanggal ini.</td></tr>';
-                    const availableCount = slots.filter((slot) => slot.status === 'tersedia').length;
                     if (summary)
                         summary.textContent = `${datePretty(date)} · ${availableCount} slot tersedia dari ${slots.length} slot.`;
                 }
@@ -775,8 +785,9 @@
             const clockNow = new Date();
             const startMinutes = Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
             const nowMinutes = clockNow.getHours() * 60 + clockNow.getMinutes();
-            const isPast = selectedDate === todayIso() && startMinutes <= nowMinutes;
-            const stateLabel = enabled ? 'Tersedia' : (slot.status !== 'tersedia' ? 'Sudah dipesan' : (isPast ? 'Waktu lewat' : 'Durasi tidak tersedia'));
+            const isBooked = slot.status === 'dipesan';
+            const isPast = slot.status === 'lewat' || (selectedDate === todayIso() && startMinutes <= nowMinutes);
+            const stateLabel = enabled ? 'Tersedia' : (isBooked ? 'Sudah dipesan' : (isPast ? 'Waktu lewat' : 'Durasi tidak tersedia'));
             return `<button type="button" class="btn-slot-time${active ? ' active' : ''}${enabled ? ' is-available' : ' is-unavailable'}" data-time="${esc(time)}" aria-label="${esc(timePretty(time))}, ${esc(stateLabel)}" title="${esc(stateLabel)}" ${enabled ? '' : 'disabled'}><span class="slot-time-label">${esc(timePretty(time))}</span><small class="slot-state-label">${esc(stateLabel)}</small></button>`;
         }).join('');
         const availableCount = scheduleSlots.filter((slot, index) => slotCanStart(index)).length;
@@ -1531,11 +1542,13 @@ async function processPayment() {
         );
 
         if (switchingOnlineToCash) {
-            const accepted = window.confirm(
-                `Ganti ${paymentMethodLabel(activePayment.metode)} ke CASH?\n\n` +
-                'SIBORA akan membatalkan sesi Snap/Virtual Account/QRIS lama dan memeriksa statusnya ke Midtrans. ' +
-                'CASH hanya aktif setelah transaksi online lama dipastikan tidak dapat dibayar. Batas waktu booking tidak diulang.'
-            );
+            const accepted = await openYesNoConfirmModal({
+                title: 'Ganti ke Pembayaran CASH?',
+                message: `Ganti ${paymentMethodLabel(activePayment.metode)} ke CASH? SIBORA akan membatalkan sesi online sebelumnya dan batas waktu booking tidak diulang.`,
+                yesLabel: 'Ya',
+                noLabel: 'Tidak',
+                danger: false,
+            });
             if (!accepted) {
                 $$('.payment-method-btn').forEach(button => {
                     button.classList.toggle('active', button.dataset.method === activePayment.metode);
@@ -1686,6 +1699,61 @@ async function processPayment() {
     }
 }
 
+function openYesNoConfirmModal({
+    title = 'Konfirmasi',
+    message = 'Apakah Anda yakin ingin melanjutkan?',
+    yesLabel = 'Ya',
+    noLabel = 'Tidak',
+    danger = true,
+} = {}) {
+    return new Promise((resolve) => {
+        $('.sibora-confirm-backdrop')?.remove();
+        const backdrop = document.createElement('div');
+        backdrop.className = 'mvp-modal-backdrop sibora-confirm-backdrop';
+        const yesClass = danger ? 'sibora-btn-danger' : 'mvp-btn-primary';
+        backdrop.innerHTML = `
+          <div class="mvp-modal sibora-confirm-modal" role="dialog" aria-modal="true" aria-labelledby="siboraConfirmTitle">
+            <div class="mvp-modal-head">
+              <div>
+                <div class="mvp-eyebrow">SIBORA · KONFIRMASI</div>
+                <h2 id="siboraConfirmTitle">${esc(title)}</h2>
+              </div>
+              <button type="button" class="mvp-modal-close" data-confirm-choice="no" aria-label="Tutup">&times;</button>
+            </div>
+            <div class="mvp-modal-body">
+              <p class="sibora-confirm-message">${esc(message)}</p>
+            </div>
+            <div class="mvp-modal-foot">
+              <button type="button" class="mvp-btn mvp-btn-secondary" data-confirm-choice="no">${esc(noLabel)}</button>
+              <button type="button" class="mvp-btn ${yesClass}" data-confirm-choice="yes">${esc(yesLabel)}</button>
+            </div>
+          </div>`;
+        let settled = false;
+        const finish = (choice) => {
+            if (settled) return;
+            settled = true;
+            document.removeEventListener('keydown', onKeyDown);
+            backdrop.remove();
+            resolve(choice);
+        };
+        const onKeyDown = (event) => {
+            if (event.key === 'Escape') finish(false);
+        };
+        backdrop.addEventListener('click', (event) => {
+            if (event.target === backdrop) {
+                finish(false);
+                return;
+            }
+            const btn = event.target.closest('[data-confirm-choice]');
+            if (btn) finish(btn.dataset.confirmChoice === 'yes');
+        });
+        document.addEventListener('keydown', onKeyDown);
+        document.body.appendChild(backdrop);
+        backdrop.querySelector('[data-confirm-choice="no"]')?.focus();
+    });
+}
+window.siboraConfirm = openYesNoConfirmModal;
+
 async function cancelPaymentPageBooking() {
     if (paymentActionInProgress || snapPopupActive) return;
     if (!isCustomerAccount()) {
@@ -1696,8 +1764,9 @@ async function cancelPaymentPageBooking() {
     const transactionId = new URLSearchParams(window.location.search).get('transaksi_id')
         || sessionStorage.getItem(KEYS.transactionId)
         || readTransaction()?.transaksi_id;
+    const noticeHost = $('.booking-page-container') || $('main');
     if (!transactionId) {
-        window.alert('Transaksi tidak ditemukan. Muat ulang halaman atau buka booking dari riwayat.');
+        addStatusNotice(noticeHost, 'Transaksi tidak ditemukan. Muat ulang halaman atau buka booking dari riwayat.', 'error');
         return;
     }
 
@@ -1707,7 +1776,6 @@ async function cancelPaymentPageBooking() {
         const transaction = response.data || response;
         saveTransaction(transaction);
         if (['batal', 'kedaluwarsa'].includes(transaction.status)) {
-            window.alert('Booking ini sudah tidak aktif.');
             redirectToPaymentResult(transaction);
             return;
         }
@@ -1715,16 +1783,15 @@ async function cancelPaymentPageBooking() {
         const summary = getPaymentSummary(transaction);
         const hasPaid = Number(summary.paid || 0) > 0;
         const confirmation = hasPaid
-            ? `Pembayaran sebesar ${money(summary.paid)} sudah diterima. Booking akan dibatalkan dan permohonan refund dicatat untuk diproses admin/pengelola. Lanjutkan?`
-            : 'Booking akan dibatalkan. Jika Virtual Account atau QRIS sudah terbit, SIBORA akan meminta Midtrans menutup transaksi terlebih dahulu. Lanjutkan?';
-        if (!window.confirm(confirmation)) return;
-
-        const reason = window.prompt('Masukkan alasan pembatalan (minimal 5 karakter):', 'Ada perubahan jadwal');
-        if (reason === null) return;
-        if (reason.trim().length < 5) {
-            window.alert('Alasan pembatalan minimal 5 karakter.');
-            return;
-        }
+            ? `Pembayaran sebesar ${money(summary.paid)} sudah diterima. Apakah Anda yakin ingin membatalkan booking ini?`
+            : 'Apakah Anda yakin ingin membatalkan booking ini?';
+        const confirmed = await openYesNoConfirmModal({
+            title: 'Batalkan Booking?',
+            message: confirmation,
+            yesLabel: 'Ya',
+            noLabel: 'Tidak',
+        });
+        if (!confirmed) return;
 
         paymentActionInProgress = true;
         if (button) {
@@ -1732,12 +1799,12 @@ async function cancelPaymentPageBooking() {
             button.textContent = 'Memproses pembatalan…';
         }
         addStatusNotice(
-            $('.booking-page-container') || $('main'),
+            noticeHost,
             'SIBORA sedang memastikan status pembayaran dan menutup instruksi pembayaran yang masih aktif.',
             'info'
         );
 
-        const result = await API.cancelTransaction(transactionId, reason.trim());
+        await API.cancelTransaction(transactionId, 'Dibatalkan oleh pelanggan');
         stopPendingPaymentMonitor();
         if (paymentTimerInterval) clearInterval(paymentTimerInterval);
         paymentTimerInterval = null;
@@ -1746,7 +1813,6 @@ async function cancelPaymentPageBooking() {
         const latest = latestResponse.data || latestResponse;
         saveTransaction(latest);
         if (latest.status === 'batal') {
-            window.alert(result.message || 'Booking berhasil dibatalkan.');
             const target = new URL('pembayaran-hasil.html', window.location.href);
             target.searchParams.set('transaksi_id', String(transactionId));
             window.location.replace(target.href);
@@ -1755,7 +1821,7 @@ async function cancelPaymentPageBooking() {
 
         throw new Error('Permintaan pembatalan diterima, tetapi status booking belum berubah. Muat ulang halaman untuk memeriksa status terbaru.');
     } catch (error) {
-        showError(error);
+        addStatusNotice(noticeHost, error?.message || 'Gagal membatalkan booking.', 'error');
     } finally {
         paymentActionInProgress = false;
         if (button && document.contains(button)) {
@@ -2157,18 +2223,22 @@ async function initPaymentResultPage() {
         }
     }
     async function cancelHistoryTransaction(id) {
-        const reason = window.prompt('Masukkan alasan pembatalan (minimal 5 karakter):', 'Ada perubahan jadwal');
-        if (reason === null)
+        const confirmed = await openYesNoConfirmModal({
+            title: 'Batalkan Booking?',
+            message: 'Apakah Anda yakin ingin membatalkan pesanan ini?',
+            yesLabel: 'Ya',
+            noLabel: 'Tidak',
+        });
+        if (!confirmed)
             return;
-        if (reason.trim().length < 5)
-            return window.alert('Alasan minimal 5 karakter.');
+        const noticeHost = $('.mvp-history-page-panel') || $('.mvp-page-body') || $('main');
         try {
-            const result = await API.cancelTransaction(id, reason.trim());
-            window.alert(result.message || 'Transaksi berhasil dibatalkan.');
+            const result = await API.cancelTransaction(id, 'Dibatalkan oleh pelanggan');
             await loadHistory();
+            addStatusNotice(noticeHost, result.message || 'Booking berhasil dibatalkan.', 'info');
         }
         catch (error) {
-            showError(error);
+            addStatusNotice(noticeHost, error?.message || 'Gagal membatalkan booking.', 'error');
         }
     }
     async function openTransactionForPayment(id) {
@@ -2308,24 +2378,10 @@ async function initPaymentResultPage() {
             }
             return;
         }
-        let phone = profile.no_hp || '';
-        if (!phone) {
-            phone = window.prompt('Masukkan nomor HP/WhatsApp untuk booking:', '08');
-        }
-        if (!phone || phone.trim().length < 6) {
-            window.alert('Nomor HP diperlukan untuk melanjutkan.');
-            if (submitButton) {
-                submitButton.textContent = submitButton.dataset.originalText || 'Lanjut ke Pembayaran';
-                submitButton.style.pointerEvents = '';
-                submitButton.removeAttribute('aria-disabled');
-            }
-            return;
-        }
-
-        let email = user.email || profile.email || '';
-        if (!email) email = window.prompt('Masukkan email untuk bukti penyewaan:', '');
-        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
-            window.alert('Email yang valid diperlukan untuk membuat penyewaan.');
+        const phone = (profile.no_hp || '').trim() || '-';
+        const email = (user.email || profile.email || '').trim();
+        if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+            addStatusNotice($('#modalSewaPeralatan .equipment-modal-card') || $('.peralatan-grid-wrapper'), 'Email akun belum tersedia untuk membuat penyewaan.', 'error');
             if (submitButton) {
                 submitButton.textContent = submitButton.dataset.originalText || 'Lanjut ke Pembayaran';
                 submitButton.style.pointerEvents = '';
@@ -2339,8 +2395,8 @@ async function initPaymentResultPage() {
             durasi_jam: duration,
             items: [{ peralatan_id: Number(selected.peralatan_id), jumlah: quantity }],
             nama_penyewa: profile.nama_lengkap || user.username || 'Pengguna',
-            no_hp_penyewa: phone.trim(),
-            email_penyewa: email.trim(),
+            no_hp_penyewa: phone,
+            email_penyewa: email,
         };
 
         try {
@@ -2387,7 +2443,14 @@ async function initPaymentResultPage() {
         if (logoutIntent && API.isLoggedIn()) {
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (!window.confirm('Yakin ingin keluar dari akun SIBORA?')) return;
+            const confirmed = await openYesNoConfirmModal({
+                title: 'Keluar dari Akun?',
+                message: 'Apakah Anda yakin ingin keluar dari akun SIBORA?',
+                yesLabel: 'Ya',
+                noLabel: 'Tidak',
+                danger: true,
+            });
+            if (!confirmed) return;
             API.logout().finally(() => {
                 ['sibora_logged_in', 'sibora_username', 'sibora_role'].forEach(key => sessionStorage.removeItem(key));
                 window.location.href = 'login.html';

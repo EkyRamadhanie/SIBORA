@@ -2962,6 +2962,25 @@ button.booking-disabled-for-role:disabled {
 .schedule-slot-status { font-weight: 800; }
 .schedule-slot-status.is-available { color: #168348; }
 .schedule-slot-status.is-booked { color: #a43b34; }
+.schedule-slot-status.is-past { color: #64748b; }
+
+.sibora-confirm-modal {
+  width: min(430px, 100%);
+}
+.sibora-confirm-message {
+  margin: 0;
+  color: #2f4338;
+  font-size: 0.94rem;
+  line-height: 1.55;
+}
+.sibora-btn-danger {
+  background: #b93832;
+  color: #ffffff;
+  border: 1px solid #a12d2d;
+}
+.sibora-btn-danger:hover {
+  background: #9f2d28;
+}
 
 /* Touch-friendly search: sufficiently high inputs and buttons on phones. */
 @media (max-width: 650px) {

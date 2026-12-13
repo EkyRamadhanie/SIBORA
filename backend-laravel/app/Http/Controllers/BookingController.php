@@ -39,7 +39,7 @@ class BookingController extends Controller
             'jam_mulai' => ['required', 'date_format:H:i'],
             'durasi_jam' => ['required', 'integer', 'min:1', 'max:12'],
             'nama_penyewa' => ['required', 'string', 'max:120'],
-            'no_hp_penyewa' => ['required', 'string', 'max:30'],
+            'no_hp_penyewa' => ['nullable', 'string', 'max:30'],
             'email_penyewa' => ['required', 'email:rfc', 'max:190'],
             'catatan' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -113,7 +113,7 @@ class BookingController extends Controller
             'items.*.peralatan_id' => ['required', 'integer', 'distinct', 'exists:peralatan,peralatan_id'],
             'items.*.jumlah' => ['required', 'integer', 'min:1', 'max:100'],
             'nama_penyewa' => ['required', 'string', 'max:120'],
-            'no_hp_penyewa' => ['required', 'string', 'max:30'],
+            'no_hp_penyewa' => ['nullable', 'string', 'max:30'],
             'email_penyewa' => ['required', 'email:rfc', 'max:190'],
             'catatan' => ['nullable', 'string', 'max:2000'],
         ]);
@@ -150,7 +150,8 @@ class BookingController extends Controller
             }
 
             $headerData = [
-                'nama_penyewa' => $data['nama_penyewa'], 'no_hp_penyewa' => $data['no_hp_penyewa'],
+                'nama_penyewa' => $data['nama_penyewa'],
+                'no_hp_penyewa' => trim((string) ($data['no_hp_penyewa'] ?? '')) ?: ($user->profile?->no_hp ?? '-'),
                 'email_penyewa' => $data['email_penyewa'], 'catatan' => $data['catatan'] ?? null,
             ];
             $transaction = $transactions->createHeader($user, $headerData, round($subtotal, 2));
@@ -217,7 +218,7 @@ class BookingController extends Controller
     {
         $user = $request->user();
         $data = $request->validate([
-            'alasan' => ['required', 'string', 'min:5', 'max:2000'],
+            'alasan' => ['nullable', 'string', 'min:5', 'max:2000'],
         ]);
 
         $snapshot = Transaksi::with('pembayaran')->findOrFail($transaksi);
@@ -390,7 +391,7 @@ class BookingController extends Controller
             $cancellation = Pembatalan::create([
                 'transaksi_id' => $transaction->transaksi_id,
                 'dibatalkan_oleh' => $user->user_id,
-                'alasan' => $data['alasan'],
+                'alasan' => trim((string) ($data['alasan'] ?? '')) ?: 'Dibatalkan oleh pelanggan',
                 'status_refund' => $paid > 0 ? 'menunggu' : 'tidak_berlaku',
                 'jumlah_refund' => $paid,
                 'tanggal_batal' => now(),

@@ -29,6 +29,12 @@
   };
   const dateInputToday = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0,10); };
   let toastTimer;
+  const confirmAction = (options) => {
+    if (typeof window.siboraConfirm === 'function') {
+      return window.siboraConfirm(options);
+    }
+    return Promise.resolve(false);
+  };
   function toast(message, type='success') {
     let el = $('#mvpToast');
     if (!el) { el = document.createElement('div'); el.id='mvpToast'; el.className='mvp-toast'; document.body.appendChild(el); }
@@ -375,7 +381,7 @@
     } catch(e) { errorToast(e); }
   }
   async function deactivateVenue(id,name) {
-    if(!confirm(`Nonaktifkan lapangan "${name}"? Data histori tidak akan dihapus.`)) return;
+    if (!(await confirmAction({ title: 'Nonaktifkan Lapangan?', message: `Nonaktifkan lapangan "${name}"? Data histori tidak akan dihapus.`, yesLabel: 'Ya', noLabel: 'Tidak', danger: true }))) return;
     try { const r=await API.deleteManagementVenue(id); toast(r.message||'Lapangan dinonaktifkan.'); await loadManagerVenues(); }
     catch(e){errorToast(e);}
   }
@@ -410,7 +416,7 @@
     } catch(e){errorToast(e);}
   }
   async function deactivateEquipment(id,name) {
-    if(!confirm(`Nonaktifkan peralatan "${name}"? Riwayat sewa tetap disimpan.`)) return;
+    if (!(await confirmAction({ title: 'Nonaktifkan Peralatan?', message: `Nonaktifkan peralatan "${name}"? Riwayat sewa tetap disimpan.`, yesLabel: 'Ya', noLabel: 'Tidak', danger: true }))) return;
     try {const r=await API.deleteManagementEquipment(id);toast(r.message||'Peralatan dinonaktifkan.');await loadManagerEquipments();}catch(e){errorToast(e);}
   }
 
@@ -456,7 +462,7 @@
     });
   }
   async function disableAdminUser(id,username) {
-    if(!confirm(`Nonaktifkan akun @${username}? Akun tidak dapat login, tetapi histori tetap ada.`))return;
+    if (!(await confirmAction({ title: 'Nonaktifkan Akun?', message: `Nonaktifkan akun @${username}? Akun tidak dapat login, tetapi histori tetap ada.`, yesLabel: 'Ya', noLabel: 'Tidak', danger: true }))) return;
     try{const r=await API.deleteAdminUser(id);toast(r.message||'Akun dinonaktifkan.');await loadAdminUsers(adminUserPage);}catch(e){errorToast(e);}
   }
 
@@ -529,7 +535,7 @@
     try{
       switch(action){
         case 'email-add': addEmailModal();break;
-        case 'email-delete': if(confirm('Hapus email tambahan ini dari akun?')){const r=await API.deleteEmail(button.dataset.id);toast(r.message||'Email dihapus.');await initCustomerDashboard();}break;
+        case 'email-delete': if (await confirmAction({ title: 'Hapus Email?', message: 'Apakah Anda yakin ingin menghapus email tambahan ini dari akun?', yesLabel: 'Ya', noLabel: 'Tidak', danger: true })) { const r=await API.deleteEmail(button.dataset.id);toast(r.message||'Email dihapus.');await initCustomerDashboard(); } break;
         case 'retry-profile': await initCustomerDashboard();break;
         case 'retry-revenue': await loadRevenuePage(userNow().role==='admin');break;
         case 'report-reset': location.href=pageName();break;
@@ -539,7 +545,7 @@
         case 'booking-filter': {const search=$('#mvpBookingSearch')?.value.trim()||'';const status=$('#mvpBookingStatus')?.value||'';const url=new URL(location.href);if(search)url.searchParams.set('search',search);else url.searchParams.delete('search');if(status)url.searchParams.set('status',status);else url.searchParams.delete('status');history.replaceState({},'',url);await loadManagerTransactions(1);break;}
         case 'booking-reset': history.replaceState({},'',pageName());await loadManagerTransactions(1);break;
         case 'txn-detail': await showTransactionDetail(button.dataset.id);break;
-        case 'cash-confirm': { if (!confirm('Pastikan uang tunai sudah diterima dari pelanggan sebelum mengonfirmasi pembayaran ini.')) break; const result = await API.confirmCashPayment(button.dataset.paymentId); toast(result.message || 'Pembayaran CASH dikonfirmasi.'); await loadManagerTransactions(managerTxPage); break; }
+        case 'cash-confirm': { if (!(await confirmAction({ title: 'Konfirmasi Pembayaran CASH?', message: 'Pastikan uang tunai sudah diterima dari pelanggan sebelum mengonfirmasi pembayaran ini.', yesLabel: 'Ya', noLabel: 'Tidak', danger: false }))) break; const result = await API.confirmCashPayment(button.dataset.paymentId); toast(result.message || 'Pembayaran CASH dikonfirmasi.'); await loadManagerTransactions(managerTxPage); break; }
         case 'refresh-venues': catalogsCache=null;await loadManagerVenues();break;
         case 'venue-create': await openVenueForm();break;
         case 'venue-edit': await openVenueForm(button.dataset.id);break;
@@ -556,7 +562,7 @@
         case 'admin-user-print': window.print();break;
         case 'admin-user-filter-reset': history.replaceState({},'',pageName());await loadAdminUsers(1);break;
         case 'export-transactions': {const rows=window.SiboraMvpState?.transactions||[];downloadCsv('sibora-transaksi.csv',[['Kode booking','Tanggal','Pelanggan','Email','Fasilitas','Total','Status'],...rows.map(r=>[r.kode_booking,txnDate(r),r.nama_penyewa,r.email_penyewa,readNested(r),txnAmount(r),r.status])]);break;}
-        case 'favorite-remove': {if(confirm('Hapus lapangan dari daftar favorit?')){const r=await API.removeFavorite(button.dataset.id);toast(r.message||'Favorit dihapus.');await initFavoritesPage();}break;}
+        case 'favorite-remove': { if (await confirmAction({ title: 'Hapus Favorit?', message: 'Hapus lapangan dari daftar favorit?', yesLabel: 'Ya', noLabel: 'Tidak', danger: true })) { const r=await API.removeFavorite(button.dataset.id);toast(r.message||'Favorit dihapus.');await initFavoritesPage(); } break; }
       }
     }catch(e){errorToast(e);}
   },true);
