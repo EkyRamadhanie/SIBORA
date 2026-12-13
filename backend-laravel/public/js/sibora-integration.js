@@ -1254,14 +1254,22 @@ async function fetchTransactionWithTimerSync(transactionId) {
     return response;
 }
 
+async function syncAndFetchTransactionWithTimer(transactionId) {
+    try {
+        await API.syncPaymentStatus(transactionId);
+    } catch (error) {
+        console.warn('Sinkronisasi status Midtrans belum berhasil:', error);
+    }
+    return fetchTransactionWithTimerSync(transactionId);
+}
+
 async function pollForMidtransExpiry(transactionId, deadlineKey) {
     if (paymentExpiryPollInProgress) return;
     paymentExpiryPollInProgress = true;
 
     try {
-        // Browser hanya membaca status lokal SIBORA. Webhook adalah jalur utama
-        // pembaruan status gateway; scheduler backend memeriksa transaksi yang jatuh tempo.
-        const initial = await fetchTransactionWithTimerSync(transactionId);
+        // Sinkronkan status gateway agar expiry/settlement tetap terdeteksi meski webhook tidak menjangkau localhost.
+        const initial = await syncAndFetchTransactionWithTimer(transactionId);
         let latest = initial.data || initial;
         saveTransaction(latest);
         if (redirectToPaymentResult(latest)) return;
@@ -1274,7 +1282,7 @@ async function pollForMidtransExpiry(transactionId, deadlineKey) {
             await new Promise(resolve => setTimeout(resolve, 5000));
             if (document.hidden) continue;
 
-            const response = await fetchTransactionWithTimerSync(transactionId);
+            const response = await syncAndFetchTransactionWithTimer(transactionId);
             latest = response.data || response;
             saveTransaction(latest);
 
@@ -1447,7 +1455,7 @@ function loadMidtransSnap(clientKey, isProduction = false) {
 }
 
 async function refreshPaymentTransaction(transactionId) {
-    const response = await fetchTransactionWithTimerSync(transactionId);
+    const response = await syncAndFetchTransactionWithTimer(transactionId);
     const transaction = response.data || response;
     saveTransaction(transaction);
 
@@ -1780,7 +1788,7 @@ async function initPaymentPage() {
     }
 
     try {
-        const response = await fetchTransactionWithTimerSync(transactionId);
+        const response = await syncAndFetchTransactionWithTimer(transactionId);
         const transaction = response.data || response;
         saveTransaction(transaction);
         if (redirectToPaymentResult(transaction)) return;
@@ -1792,6 +1800,13 @@ async function initPaymentPage() {
         if (activePending && activePending.metode !== 'cash') {
             startPendingPaymentMonitor(transactionId);
         }
+        window.addEventListener('pageshow', (event) => {
+            if (!event.persisted || !$('#paymentCheckout')) return;
+            snapPopupActive = false;
+            paymentActionInProgress = false;
+            syncPaymentControls(readTransaction());
+            refreshPaymentTransaction(transactionId).catch(err => console.warn('Pemulihan status pembayaran gagal:', err));
+        });
     } catch (error) {
         addStatusNotice(
             $('.booking-page-container') || $('main'),
@@ -1852,7 +1867,7 @@ function startPaymentResultMonitor(transactionId) {
         if (document.hidden) return;
         paymentResultMonitorCount++;
         try {
-            const response = await fetchTransactionWithTimerSync(transactionId);
+            const response = await syncAndFetchTransactionWithTimer(transactionId);
             const transaction = response.data || response;
             saveTransaction(transaction);
 
@@ -1896,7 +1911,7 @@ async function verifySnapSuccessOnResultPage(transactionId, panel) {
     // Total waktu tunggu maksimal sekitar 30 detik.
     for (let attempt = 0; attempt < 20; attempt++) {
         try {
-            const response = await fetchTransactionWithTimerSync(transactionId);
+            const response = await syncAndFetchTransactionWithTimer(transactionId);
             const transaction = response.data || response;
 
             saveTransaction(transaction);
@@ -1928,7 +1943,7 @@ async function verifySnapSuccessOnResultPage(transactionId, panel) {
     // Jika webhook belum diterima setelah 30 detik,
     // tampilkan status sebenarnya dari backend.
     try {
-        const response = await fetchTransactionWithTimerSync(transactionId);
+        const response = await syncAndFetchTransactionWithTimer(transactionId);
         const transaction = response.data || response;
 
         saveTransaction(transaction);
@@ -1966,7 +1981,10 @@ async function initPaymentResultPage() {
 
     const params = new URLSearchParams(window.location.search);
     const transactionId = params.get('transaksi_id');
-    const snapSuccess = params.get('snap_success') === '1';
+    const txStatusParam = (params.get('transaction_status') || '').toLowerCase();
+    const snapSuccess = params.get('snap_success') === '1'
+        || txStatusParam === 'settlement'
+        || txStatusParam === 'capture';
 
     if (!transactionId) {
         panel.innerHTML = `
@@ -1997,7 +2015,7 @@ async function initPaymentResultPage() {
     panel.setAttribute('aria-busy', 'true');
 
     try {
-        const response = await fetchTransactionWithTimerSync(transactionId);
+        const response = await syncAndFetchTransactionWithTimer(transactionId);
         const transaction = response.data || response;
 
         saveTransaction(transaction);

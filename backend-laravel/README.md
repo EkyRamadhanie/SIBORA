@@ -101,8 +101,9 @@ Semua endpoint di bawah memakai prefix `/api/v1`.
 | POST | `/transactions/{transaksi_id}/cancel` | Batalkan transaksi dengan menyimpan record pembatalan |
 | GET | `/favorites` | Lihat favorit sendiri |
 | POST / DELETE | `/favorites/{lapangan_id}` | Tambahkan/hapus favorit |
-| POST | `/transactions/{transaksi_id}/payments` | Mencatat permintaan pembayaran |
-| POST | `/management/payments/{pembayaran_id}/confirm-cash` | Konfirmasi pembayaran tunai oleh admin/pengelola yang berwenang atas transaksi |
+| POST | `/transactions/{transaksi_id}/payments` | Membuat sesi Snap Midtrans (`bca`, `bni`, `qris`) atau mencatat pembayaran tunai (`cash`) |
+| POST | `/transactions/{transaksi_id}/payments/sync` | Menyinkronkan status pembayaran online langsung ke Midtrans |
+| POST | `/payments/{pembayaran_id}/confirm-cash` | Konfirmasi pembayaran tunai oleh admin/pengelola yang berwenang atas transaksi |
 
 Contoh body booking lapangan:
 
@@ -139,7 +140,7 @@ Contoh body sewa peralatan:
 
 Jumlah stok yang tersedia dihitung berdasarkan sewa lain yang waktunya bertumpang tindih. Untuk menjaga laporan setiap pengelola tetap tepat, satu transaksi sewa peralatan dibatasi pada peralatan dari pengelola yang sama.
 
-Pembayaran dibuat dengan body seperti `{ "metode": "qris" }` atau `{ "metode": "bca", "jumlah": 50000 }`. Tanpa `jumlah`, nominal permintaan adalah sisa tagihan. Endpoint ini mencatat pembayaran pending, tetapi tidak melakukan charge pada gateway sungguhan.
+Pembayaran dibuat dengan body seperti `{ "metode": "qris" }` atau `{ "metode": "bca" }`. Untuk metode online (`bca`, `bni`, `qris`), backend membuat sesi **Midtrans Snap** (`snap_token`) apabila konfigurasi Sandbox tersedia di `.env`; untuk `cash`, backend mencatat tagihan tunai yang menunggu konfirmasi pengelola.
 
 ### Admin/pengelola
 

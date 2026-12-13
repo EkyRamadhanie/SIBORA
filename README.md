@@ -72,6 +72,7 @@ Aplikasi dirancang dengan **Role-Based Access Control (RBAC)** yang membagi wewe
 | **Autentikasi API** | Laravel Sanctum 4.x | Stateful & stateless Bearer Token |
 | **Basis Data** | MySQL / MariaDB | 17 Tabel Relasional dengan Foreign Keys & Indexing |
 | **Frontend UI** | HTML5, CSS3, Vanilla JS | Design Tokens, Mobile-Friendly, Zero Build Step |
+| **Payment Gateway** | Midtrans Snap (`midtrans/midtrans-php`) | BCA VA, BNI VA, QRIS (Sandbox) & Tunai (`CASH`) |
 | **API Testing** | VS Code REST Client & Postman | File `.http` dan Postman Collection disertakan |
 | **Dev Environment** | Windows XAMPP / Native CLI | Dilengkapi skrip otomatisasi `start_server.bat` |
 
@@ -104,7 +105,7 @@ SIBORA/
 │   │   ├── uploads/sibora/         # Penyimpanan media (lapangan & peralatan)
 │   │   └── *.html                  # Halaman antarmuka publik, pelanggan, & admin
 │   ├── routes/
-│   │   └── api.php                 # 44 endpoint RESTful API versi 1
+│   │   └── api.php                 # 46 endpoint RESTful API versi 1
 │   ├── storage/                    # Log framework & sesi
 │   ├── tests/                      # Testing suite
 │   ├── .env.example                # Templat variabel lingkungan konfigurasi
@@ -113,7 +114,7 @@ SIBORA/
 │   └── composer.lock               # Kunci versi dependensi stabil
 ├── docs/                           # Dokumentasi mendalam teknis & arsitektur
 │   ├── ARCHITECTURE.md             # Desain sistem, RBAC, dan siklus transaksi
-│   ├── API_DOCUMENTATION.md        # Spesifikasi 44 endpoint API beserta payload
+│   ├── API_DOCUMENTATION.md        # Spesifikasi endpoint API beserta payload & respons
 │   ├── DATABASE_SCHEMA.md          # ERD Mermaid & kamus data 17 tabel
 │   └── DATABASE_AND_CLEANUP_AUDIT.md # Riwayat audit & validasi paket
 ├── postman/                        # Pengujian API via Postman
@@ -139,14 +140,24 @@ Ikuti langkah-langkah di bawah ini untuk menjalankan SIBORA di lingkungan lokal:
 - **MySQL / MariaDB** (bisa menggunakan bawaan XAMPP).
 - **Git**.
 
-### 2. Clone Repositori
+### 2. Clone atau Update (`git pull`) Repositori
+Jika baru pertama kali mengambil repositori:
 ```bash
 git clone https://github.com/EkyRamadhanie/SIBORA.git
 cd SIBORA
 ```
 
+Jika sudah memiliki repositori lokal dan ingin mengambil pembaruan terbaru dari `main` (termasuk integrasi Midtrans Snap):
+```bash
+git pull origin main
+cd backend-laravel
+composer install
+php artisan migrate
+php artisan config:clear
+```
+
 ### 3. Konfigurasi Environment & Dependensi
-Masuk ke direktori `backend-laravel`:
+Masuk ke direktori `backend-laravel` (lewati `Copy-Item` dan `key:generate` bila file `.env` sudah ada dari setup sebelumnya):
 ```powershell
 cd backend-laravel
 Copy-Item .env.example .env
@@ -154,7 +165,7 @@ composer install
 php artisan key:generate
 ```
 
-### 4. Konfigurasi Database
+### 4. Konfigurasi Database & Midtrans Sandbox (`.env`)
 1. Buat database baru di MySQL/phpMyAdmin:
    ```sql
    CREATE DATABASE sibora CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -168,7 +179,18 @@ php artisan key:generate
    DB_USERNAME=root
    DB_PASSWORD=
    ```
-3. Jalankan migrasi skema tabel dan isi data awal (*seeding*):
+3. Tambahkan/lengkapi variabel **Midtrans Sandbox** pada `.env` (kosongkan di repositori publik, isi hanya di `.env` lokal Anda):
+   ```dotenv
+   MIDTRANS_IS_PRODUCTION=false
+   MIDTRANS_SERVER_KEY=
+   MIDTRANS_CLIENT_KEY=
+   MIDTRANS_SIGNATURE_SECRET=
+   SIBORA_PAYMENT_DEADLINE_MINUTES=15
+   SIBORA_MAX_PAYMENT_METHOD_SWITCHES=3
+   ```
+   > 🔐 **Catatan Keamanan API Key:** Ambil `Server Key`, `Client Key`, dan `Signature Secret` dari **Dashboard Midtrans Sandbox → Settings → Access Keys** (atau minta secara pribadi ke rekan tim jika berbagi akun Sandbox). File `.env` sudah masuk `.gitignore` agar kredensial tidak ikut ter-push ke GitHub.
+
+4. Jalankan migrasi skema tabel dan isi data awal (*seeding*) jika database masih kosong (bila database sudah terisi, cukup jalankan `php artisan migrate`):
    ```powershell
    php artisan migrate --seed
    ```
@@ -186,6 +208,10 @@ Cukup jalankan file batch di root folder:
 Dari folder `backend-laravel`, jalankan:
 ```bash
 php artisan serve --host=127.0.0.1 --port=8000
+```
+*(Opsional)* Untuk mengaktifkan pengecekan otomatis transaksi yang melewati batas waktu pembayaran di lokal, jalankan di terminal terpisah:
+```bash
+php artisan schedule:work
 ```
 
 Buka peramban (browser) di alamat:
@@ -213,7 +239,7 @@ Database seeder secara otomatis menyediakan beberapa akun pengujian untuk mencob
 
 ## 🧪 Pengujian API
 
-SIBORA menyediakan dua alternatif praktis untuk menguji seluruh 44 endpoint RESTful API:
+SIBORA menyediakan dua alternatif praktis untuk menguji seluruh 46 endpoint RESTful API:
 
 1. **VS Code REST Client**:
    Buka file [`SIBORA_API.http`](SIBORA_API.http) pada Visual Studio Code (dengan ekstensi *REST Client* terpasang), lalu klik tautan `Send Request` di atas masing-masing method.
@@ -228,7 +254,7 @@ Untuk pemahaman teknis mendalam dan kelanjutan proyek, silakan telusuri berkas p
 
 - 🏛️ [**ARCHITECTURE.md**](docs/ARCHITECTURE.md): Diagram alur arsitektur, matriks otorisasi RBAC, siklus status transaksi, dan mekanisme upload file.
 - 🗄️ [**DATABASE_SCHEMA.md**](docs/DATABASE_SCHEMA.md): Entity Relationship Diagram (ERD) lengkap, spesifikasi kamus data 17 tabel, relasi cascade, dan indeks query.
-- 📡 [**API_DOCUMENTATION.md**](docs/API_DOCUMENTATION.md): Rujukan lengkap 44 endpoint API, struktur request body, dan format respons JSON.
+- 📡 [**API_DOCUMENTATION.md**](docs/API_DOCUMENTATION.md): Rujukan lengkap endpoint API, struktur request body, dan format respons JSON.
 - 📝 [**DATABASE_AND_CLEANUP_AUDIT.md**](docs/DATABASE_AND_CLEANUP_AUDIT.md): Laporan riwayat audit pembersihan dan konsistensi skema.
 - 🤝 [**CONTRIBUTING.md**](CONTRIBUTING.md): Standar kontribusi open-source, konvensi branching Git, dan format Conventional Commits.
 - 🗺️ [**ROADMAP.md**](ROADMAP.md): Panduan strategis pengembangan lanjutan (Payment Gateway Midtrans/Xendit, WebSockets, Notifikasi WhatsApp, PWA/Mobile App, dan Docker).

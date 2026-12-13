@@ -10,6 +10,7 @@ use App\Models\Pembayaran;
 use App\Models\Transaksi;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class PaymentController extends Controller
@@ -267,9 +268,10 @@ class PaymentController extends Controller
             return response()->json(['message' => 'Nominal pembayaran tidak valid.'], 422);
         }
 
-        // Order ID dibuat per percobaan pembayaran. Saat metode diganti setelah
-        // percobaan lama berstatus pending lalu expire, percobaan baru mendapat ID baru.
-        $orderId = $payment->ref_gateway ?: 'SIBORA-PAY-' . $payment->pembayaran_id;
+        // Order ID dibuat unik per percobaan pembayaran agar tidak bentrok antar database lokal
+        // pada akun Midtrans Sandbox yang sama. Percobaan ulang memakai order_id yang sama.
+        $orderId = $payment->ref_gateway
+            ?: 'SIBORA-PAY-' . $payment->pembayaran_id . '-' . Str::upper(Str::random(6));
         $payment->update(['ref_gateway' => $orderId]);
 
         // Satu sumber kebenaran untuk SIBORA dan Midtrans: batas_bayar di database.
@@ -309,6 +311,12 @@ class PaymentController extends Controller
             'qris' => 'other_qris',
         ];
 
+        $appOrigin = rtrim($request->getSchemeAndHttpHost() ?: (string) config('app.url'), '/');
+        $finishUrl = $appOrigin
+            . '/pembayaran-hasil.html?transaksi_id='
+            . $transaction->transaksi_id
+            . '&snap_success=1';
+
         $params = [
             'transaction_details' => [
                 'order_id' => $orderId,
@@ -327,6 +335,11 @@ class PaymentController extends Controller
                 'phone' => $transaction->no_hp_penyewa,
             ],
             'enabled_payments' => [$enabledPayment[$payment->metode]],
+            'callbacks' => [
+                'finish' => $finishUrl,
+                'error' => $finishUrl,
+                'unfinish' => $appOrigin . '/pembayaran.html?transaksi_id=' . $transaction->transaksi_id,
+            ],
             // Jangan mengirim page_expiry terpisah: Midtrans memprioritaskan
             // page_expiry untuk halaman Snap. Satu expiry absolut di sini mengatur
             // halaman Snap sekaligus instruksi pembayaran VA/QRIS sampai batas_bayar.
@@ -362,6 +375,13 @@ class PaymentController extends Controller
                 $lockedPayment->update(['snap_token' => $snapToken]);
             });
         } catch (\Throwable $e) {
+            if (
+                !$payment->snap_token
+                && str_contains(strtolower($e->getMessage()), 'order_id has already been taken')
+            ) {
+                $payment->update(['ref_gateway' => null]);
+            }
+
             // Jangan tandai gagal: request Snap dapat gagal di sisi jaringan setelah
             // Midtrans menerima pembuatan token. Biarkan percobaan menunggu agar dapat
             // diperiksa/dicoba ulang dengan order_id yang sama secara aman.
