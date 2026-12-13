@@ -194,20 +194,23 @@ Mengajukan pembatalan transaksi dengan menyertakan alasan.
 ## 7. Pembayaran & Webhook
 
 ### `POST /transactions/{id}/payments`
-Membuat tagihan pembayaran untuk transaksi tertentu.
+Membuat atau menggunakan kembali permintaan pembayaran untuk transaksi milik pelanggan yang login.
+
 - **Request Body:**
 ```json
 {
-  "metode": "qris",
-  "jumlah": 315000
+  "metode": "qris"
 }
 ```
+- Metode online yang didukung: `bca`, `bni`, dan `qris`. Respons berisi Snap Token dan Client Key untuk membuka Midtrans Snap.
+- Metode `cash` dicatat sebagai pembayaran menunggu dan tidak membuka Snap Popup.
+- Sisa tagihan dihitung backend. Frontend tidak boleh menentukan status berhasil sendiri.
 
-### `POST /payments/{id}/mock-confirm`
-*(Khusus Lingkungan Lokal/Demo)* Mengonfirmasi keberhasilan pembayaran secara instan tanpa gateway nyata.
+### `POST /management/payments/{id}/confirm-cash`
+Mengonfirmasi pembayaran tunai yang telah diterima secara langsung. Hanya `admin` atau `pengelola` yang berwenang atas transaksi tersebut yang dapat mengakses endpoint ini. Endpoint menolak pembayaran selain CASH, transaksi tidak aktif, dan pembayaran yang tidak lagi berstatus menunggu.
 
 ### `POST /payments/webhook`
-Endpoint penerima webhook otomatis dari payment gateway resmi (Midtrans/Xendit) untuk memperbarui status transaksi di server produksi.
+Endpoint notifikasi Midtrans. Backend memverifikasi Signature Secret Key, `order_id`, nominal, dan mata uang sebelum memperbarui status pembayaran. Notifikasi duplikat atau terlambat ditangani secara idempotent. Status frontend tidak menjadi sumber kebenaran pembayaran.
 
 ---
 

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="id">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#184e37" />
+    <title>Hasil Pembayaran - SIBORA</title>
+    <link rel="stylesheet" href="css/style.css?v=payment-flow-v5" />
+  </head>
+  <body class="payment-result-page">
+    <header class="sibora-navbar">
+      <a href="index.html" class="brand-logo">SIBORA</a>
+      <div class="nav-group">
+        <a href="riwayat.html" class="nav-pill">Riwayat Pemesanan</a>
+      </div>
+    </header>
+
+    <main class="payment-result-page-main">
+      <div class="payment-result-page-intro">
+        <span class="payment-result-page-eyebrow">SIBORA · PEMBAYARAN</span>
+        <h1>Hasil Pembayaran</h1>
+        <p>Status pada halaman ini selalu diperiksa ulang melalui server SIBORA.</p>
+      </div>
+      <section id="paymentResultPanel" class="payment-result-panel" aria-live="polite" aria-busy="true">
+        <div class="payment-result-loading" role="status">Memverifikasi status pembayaran dari server SIBORA…</div>
+      </section>
+    </main>
+
+    <script src="js/app.js?v=payment-flow-v5"></script>
+    <script src="js/sibora-api.js?v=payment-flow-v5"></script>
+    <script src="js/sibora-integration.js?v=payment-flow-v5"></script>
+    <script src="js/sibora-mvp.js?v=payment-flow-v5"></script>
+  </body>
+</html>

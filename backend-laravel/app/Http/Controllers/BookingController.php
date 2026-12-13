@@ -7,14 +7,19 @@ use App\Models\BookingLapangan;
 use App\Models\JadwalSlot;
 use App\Models\Lapangan;
 use App\Models\Pembatalan;
+use App\Models\Pembayaran;
 use App\Models\Peralatan;
 use App\Models\SewaPeralatan;
 use App\Models\Transaksi;
 use App\Services\TransactionService;
+use App\Services\MidtransService;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
+use RuntimeException;
+use Throwable;
 
 class BookingController extends Controller
 {
@@ -182,25 +187,207 @@ class BookingController extends Controller
         $row = Transaksi::with(['bookingLapangan.lapangan', 'sewaPeralatan.peralatan', 'pembayaran', 'pembatalan', 'user.profile'])
             ->findOrFail($transaksi);
         abort_unless($this->canSeeTransaction($request->user(), $row), 403, 'Transaksi ini tidak dapat diakses oleh akun Anda.');
+
+        // Sisa waktu dihitung di server. Kirim presisi milidetik agar browser dapat
+        // mengoreksi waktu tempuh request dan mengurangi selisih hitung mundur.
+        $serverNow = now(config('app.timezone', 'Asia/Makassar'));
+        $deadline = $row->batas_bayar;
+        $serverNowEpochMs = ((int) $serverNow->format('U')) * 1000
+            + intdiv((int) $serverNow->format('u'), 1000);
+        $deadlineEpochMs = $deadline
+            ? ((int) $deadline->format('U')) * 1000 + intdiv((int) $deadline->format('u'), 1000)
+            : null;
+        $remainingMs = $deadlineEpochMs !== null
+            ? max(0, $deadlineEpochMs - $serverNowEpochMs)
+            : null;
+
+        $row->setAttribute('payment_server_now', $serverNow->toIso8601String());
+        $row->setAttribute('payment_server_now_epoch_ms', $serverNowEpochMs);
+        $row->setAttribute('payment_deadline_epoch_ms', $deadlineEpochMs);
+        $row->setAttribute('payment_remaining_milliseconds', $remainingMs);
+        $row->setAttribute(
+            'payment_remaining_seconds',
+            $remainingMs !== null ? $remainingMs / 1000 : null
+        );
+
         return response()->json(['data' => $row]);
     }
 
-    public function cancel(Request $request, int $transaksi)
+    public function cancel(Request $request, int $transaksi, MidtransService $midtrans)
     {
         $user = $request->user();
-        $data = $request->validate(['alasan' => ['required', 'string', 'min:5', 'max:2000']]);
+        $data = $request->validate([
+            'alasan' => ['required', 'string', 'min:5', 'max:2000'],
+        ]);
 
-        $row = DB::transaction(function () use ($user, $transaksi, $data) {
+        $snapshot = Transaksi::with('pembayaran')->findOrFail($transaksi);
+        abort_unless(
+            $this->canSeeTransaction($user, $snapshot),
+            403,
+            'Transaksi ini tidak dapat dibatalkan oleh akun Anda.'
+        );
+
+        if (in_array($snapshot->status, ['batal', 'kedaluwarsa'], true)) {
+            throw ValidationException::withMessages([
+                'transaksi' => ['Transaksi ini sudah dibatalkan atau kedaluwarsa.'],
+            ]);
+        }
+
+        // Sebelum membatalkan booking, pastikan semua pembayaran online yang masih
+        // menunggu benar-benar tidak dapat dibayar lagi di Midtrans. Jangan hanya
+        // mengubah status lokal karena VA/QRIS lama dapat tetap aktif.
+        $gatewayResults = [];
+        $pendingPayments = $snapshot->pembayaran->where('status', 'menunggu');
+
+        foreach ($pendingPayments as $payment) {
+            if ($payment->metode === 'cash') {
+                $gatewayResults[(int) $payment->pembayaran_id] = 'terminal';
+                continue;
+            }
+
+            if (!in_array($payment->metode, ['bca', 'bni', 'qris'], true)) {
+                $gatewayResults[(int) $payment->pembayaran_id] = 'terminal';
+                continue;
+            }
+
+            // Snap token yang belum menghasilkan channel pembayaran dapat
+            // mengembalikan 404 dari Get Status; belum ada instruksi yang aktif.
+            if (!$payment->ref_gateway) {
+                $gatewayResults[(int) $payment->pembayaran_id] = 'not_created';
+                continue;
+            }
+
+            try {
+                $gatewayState = $this->readVerifiedMidtransState($midtrans, $payment);
+
+                // Jika Snap token sudah ada tetapi pelanggan belum memilih channel,
+                // Core API dapat mengembalikan 404. Batalkan Snap session token juga
+                // agar halaman lama tidak dapat dibuka lagi setelah booking dibatalkan.
+                if ($gatewayState === 'not_created' && filled($payment->snap_token)) {
+                    try {
+                        $sessionResult = $midtrans->cancelSnapSession((string) $payment->snap_token);
+                    } catch (Throwable $sessionError) {
+                        Log::warning('Gagal membatalkan Snap session saat pembatalan booking.', [
+                            'transaksi_id' => $snapshot->transaksi_id,
+                            'pembayaran_id' => $payment->pembayaran_id,
+                            'error_class' => get_class($sessionError),
+                            'error_code' => $sessionError->getCode(),
+                            'error' => $sessionError->getMessage(),
+                        ]);
+
+                        return response()->json([
+                            'message' => 'Sesi Snap lama belum dapat dibatalkan. Booking belum dibatalkan agar pembayaran lama tidak tetap aktif.',
+                        ], 409);
+                    }
+
+                    if ($sessionResult['status'] === 'in_progress') {
+                        $gatewayState = $this->readVerifiedMidtransState($midtrans, $payment);
+                        if ($gatewayState === 'not_created') {
+                            return response()->json([
+                                'message' => 'Midtrans menyatakan Snap session masih diproses, tetapi status transaksi belum tersedia. Booking belum dibatalkan demi keamanan.',
+                            ], 409);
+                        }
+                    } elseif (in_array($sessionResult['status'], ['cancelled', 'already_cancelled', 'not_found'], true)) {
+                        $gatewayState = $this->readVerifiedMidtransState($midtrans, $payment);
+                    } else {
+                        return response()->json([
+                            'message' => 'Midtrans belum mengonfirmasi penutupan Snap session. Booking belum dibatalkan.',
+                        ], 409);
+                    }
+                }
+
+                if ($gatewayState === 'pending') {
+                    try {
+                        // Pembatalan eksplisit pelanggan memakai Cancel API, bukan
+                        // Expire API. Status tetap harus diverifikasi sesudahnya.
+                        $midtrans->cancelTransaction((string) $payment->ref_gateway);
+                    } catch (Throwable $cancelError) {
+                        Log::notice('Permintaan cancel saat pembatalan booking tidak memberikan respons sukses.', [
+                            'transaksi_id' => $snapshot->transaksi_id,
+                            'pembayaran_id' => $payment->pembayaran_id,
+                            'error_class' => get_class($cancelError),
+                            'error_code' => $cancelError->getCode(),
+                            'error' => $cancelError->getMessage(),
+                        ]);
+                    }
+
+                    $gatewayState = $this->readVerifiedMidtransState($midtrans, $payment);
+                }
+
+                if ($gatewayState === 'pending' || $gatewayState === 'unknown') {
+                    return response()->json([
+                        'message' => 'Status pembayaran masih aktif atau belum dapat dipastikan di Midtrans. Booking belum dibatalkan agar instruksi pembayaran lama tidak tetap aktif.',
+                        'gateway_status' => $gatewayState,
+                    ], 409);
+                }
+
+                $gatewayResults[(int) $payment->pembayaran_id] = $gatewayState;
+            } catch (Throwable $error) {
+                Log::warning('Gagal memastikan status Midtrans sebelum pembatalan booking.', [
+                    'transaksi_id' => $snapshot->transaksi_id,
+                    'pembayaran_id' => $payment->pembayaran_id,
+                    'order_id' => $payment->ref_gateway,
+                    'error_class' => get_class($error),
+                    'error_code' => $error->getCode(),
+                    'error' => $error->getMessage(),
+                ]);
+
+                return response()->json([
+                    'message' => 'SIBORA belum dapat memastikan status pembayaran di Midtrans. Booking belum dibatalkan demi mencegah pembayaran ganda. Silakan coba kembali.',
+                ], 502);
+            }
+        }
+
+        $result = DB::transaction(function () use ($user, $transaksi, $data, $gatewayResults) {
             $transaction = Transaksi::whereKey($transaksi)->lockForUpdate()->firstOrFail();
-            abort_unless($this->canSeeTransaction($user, $transaction), 403, 'Transaksi ini tidak dapat dibatalkan oleh akun Anda.');
+            abort_unless(
+                $this->canSeeTransaction($user, $transaction),
+                403,
+                'Transaksi ini tidak dapat dibatalkan oleh akun Anda.'
+            );
+
             if (in_array($transaction->status, ['batal', 'kedaluwarsa'], true)) {
-                throw ValidationException::withMessages(['transaksi' => ['Transaksi ini sudah dibatalkan atau kedaluwarsa.']]);
+                throw ValidationException::withMessages([
+                    'transaksi' => ['Transaksi ini sudah dibatalkan atau kedaluwarsa.'],
+                ]);
             }
-            if ($user->role === 'pelanggan' && ($transaction->batas_bayar && $transaction->batas_bayar->isPast()) && $transaction->status === 'menunggu_pembayaran') {
-                throw ValidationException::withMessages(['transaksi' => ['Batas waktu pembayaran telah lewat.']]);
+
+            if ($transaction->pembatalan()->exists()) {
+                throw ValidationException::withMessages([
+                    'transaksi' => ['Permohonan pembatalan untuk transaksi ini sudah tercatat.'],
+                ]);
             }
-            $paid = (float) $transaction->pembayaran()->where('status', 'berhasil')->sum('jumlah');
-            Pembatalan::create([
+
+            foreach ($gatewayResults as $paymentId => $gatewayState) {
+                $payment = Pembayaran::where('transaksi_id', $transaction->transaksi_id)
+                    ->whereKey($paymentId)
+                    ->lockForUpdate()
+                    ->first();
+
+                // Webhook mungkin sudah memperbarui status saat pemeriksaan gateway.
+                // Jangan menimpa pembayaran yang sudah berhasil.
+                if (!$payment || $payment->status !== 'menunggu') {
+                    continue;
+                }
+
+                if ($gatewayState === 'success') {
+                    $payment->update([
+                        'status' => 'berhasil',
+                        'waktu_bayar' => $payment->waktu_bayar ?: now(),
+                    ]);
+                } else {
+                    $payment->update([
+                        'status' => 'gagal',
+                        'waktu_bayar' => null,
+                    ]);
+                }
+            }
+
+            $paid = (float) $transaction->pembayaran()
+                ->where('status', 'berhasil')
+                ->sum('jumlah');
+
+            $cancellation = Pembatalan::create([
                 'transaksi_id' => $transaction->transaksi_id,
                 'dibatalkan_oleh' => $user->user_id,
                 'alasan' => $data['alasan'],
@@ -208,12 +395,87 @@ class BookingController extends Controller
                 'jumlah_refund' => $paid,
                 'tanggal_batal' => now(),
             ]);
+
             $transaction->update(['status' => 'batal']);
             $transaction->bookingLapangan?->slots()->update(['status' => 'dibatalkan']);
-            return $transaction;
-        });
 
-        return response()->json(['message' => 'Transaksi dibatalkan. Jika ada pembayaran yang telah berhasil, refund tercatat menunggu proses.', 'data' => $row->load('pembatalan')]);
+            return [
+                'transaction' => $transaction->fresh()->load('pembatalan', 'pembayaran'),
+                'cancellation' => $cancellation,
+                'paid' => $paid,
+            ];
+        }, 3);
+
+        $message = $result['paid'] > 0
+            ? 'Booking berhasil dibatalkan. Pembayaran yang sudah diterima tercatat sebagai permohonan refund dan perlu diproses oleh admin/pengelola.'
+            : 'Booking berhasil dibatalkan. Slot telah dilepas dan instruksi pembayaran yang masih menunggu sudah ditutup atau dipastikan belum terbentuk.';
+
+        return response()->json([
+            'message' => $message,
+            'data' => $result['transaction'],
+            'refund' => [
+                'status' => $result['cancellation']->status_refund,
+                'jumlah' => $result['paid'],
+            ],
+        ]);
+    }
+
+    /**
+     * Membaca status Midtrans dan memvalidasi identitas, nominal, mata uang,
+     * serta signature sebelum status dipakai untuk memutuskan pembatalan.
+     * Hasil: success, pending, terminal, not_created, atau unknown.
+     */
+    private function readVerifiedMidtransState(MidtransService $midtrans, Pembayaran $payment): string
+    {
+        try {
+            $remote = $midtrans->getTransactionStatus((string) $payment->ref_gateway);
+        } catch (Throwable $error) {
+            if ((int) $error->getCode() === 404) {
+                return 'not_created';
+            }
+            throw new RuntimeException('Status Midtrans tidak dapat dibaca.', (int) $error->getCode(), $error);
+        }
+
+        $orderId = (string) ($remote->order_id ?? '');
+        $grossAmount = (string) ($remote->gross_amount ?? '');
+        if ($orderId !== (string) $payment->ref_gateway || $grossAmount === '') {
+            throw new RuntimeException('Identitas transaksi pada respons Midtrans tidak cocok.');
+        }
+
+        if (abs((float) $grossAmount - (float) $payment->jumlah) > 0.01) {
+            throw new RuntimeException('Nominal transaksi pada respons Midtrans tidak cocok.');
+        }
+
+        if (isset($remote->currency) && strtoupper((string) $remote->currency) !== 'IDR') {
+            throw new RuntimeException('Mata uang transaksi pada respons Midtrans tidak cocok.');
+        }
+
+        $signature = (string) ($remote->signature_key ?? '');
+        $secret = (string) config('services.midtrans.signature_secret');
+        if ($signature !== '' && $secret !== '') {
+            $expected = hash(
+                'sha512',
+                $orderId . (string) ($remote->status_code ?? '') . $grossAmount . $secret
+            );
+            if (!hash_equals($expected, strtolower($signature))) {
+                throw new RuntimeException('Signature respons status Midtrans tidak valid.');
+            }
+        }
+
+        $status = strtolower((string) ($remote->transaction_status ?? ''));
+        $fraud = strtolower((string) ($remote->fraud_status ?? ''));
+
+        if ($status === 'settlement' || ($status === 'capture' && in_array($fraud, ['', 'accept'], true))) {
+            return 'success';
+        }
+        if ($status === 'pending' || ($status === 'capture' && $fraud !== 'deny')) {
+            return 'pending';
+        }
+        if (in_array($status, ['expire', 'cancel', 'deny', 'failure', 'refund', 'partial_refund'], true)) {
+            return 'terminal';
+        }
+
+        return 'unknown';
     }
 
     public function managementIndex(Request $request)

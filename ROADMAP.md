@@ -34,35 +34,24 @@ timeline
 
 ---
 
-### 💳 Fase 1: Integrasi Payment Gateway Resmi (Midtrans / Xendit)
+### 💳 Fase 1: Integrasi Payment Gateway Midtrans
 
-**Tujuan:** Mengganti alur mock payment lokal menjadi pembayaran digital sungguhan (QRIS, GoPay, OVO, ShopeePay, Virtual Account Bank, dan Kartu Kredit).
+**Status:** Implementasi Sandbox tersedia; verifikasi test case dan kesiapan Production masih perlu dituntaskan.
 
-#### Langkah Implementasi Teknis:
-1. **Pemasangan SDK Provider**:
-   ```bash
-   cd backend-laravel
-   composer require midtrans/midtrans-php
-   ```
-2. **Konfigurasi Environment**:
-   Tambahkan variabel pada `.env`:
-   ```dotenv
-   MIDTRANS_SERVER_KEY=SB-Mid-server-xxxxxxxxxxxx
-   MIDTRANS_CLIENT_KEY=SB-Mid-client-xxxxxxxxxxxx
-   MIDTRANS_IS_PRODUCTION=false
-   ```
-3. **Refactor Service Pembayaran**:
-   - Modifikasi `app/Http/Controllers/PaymentController.php`: ganti `store()` untuk memanggil API Snap Midtrans dan menghasilkan `snap_token` serta `redirect_url`.
-   - Implementasikan verifikasi signature SHA512 pada method `webhook()` untuk menjamin keamanan notifikasi HTTP dari payment gateway:
-     ```php
-     $signatureKey = hash('sha512', $orderId . $statusCode . $grossAmount . config('services.midtrans.server_key'));
-     if ($signatureKey !== $request->signature_key) {
-         return response()->json(['message' => 'Invalid signature'], 403);
-     }
-     ```
-4. **Sinkronisasi Status Transaksi**:
-   - `settlement` / `capture` $\rightarrow$ Ubah status transaksi menjadi `lunas`, slot status `dipesan`.
-   - `expire` / `cancel` $\rightarrow$ Ubah status transaksi menjadi `kedaluwarsa` / `batal`, kembalikan slot ke `tersedia`.
+**Status saat ini:** Integrasi Midtrans Snap pada lingkungan Sandbox sudah diterapkan pada branch `feat/payment-gateway-midtrans`, tetapi seluruh test case Payment dan kesiapan Production masih perlu diverifikasi. Fitur yang sudah tersedia meliputi:
+- Pembuatan Snap Token melalui backend Laravel dan pembukaan Snap Popup pada frontend.
+- Metode BCA Virtual Account, BNI Virtual Account, dan QRIS.
+- Verifikasi webhook menggunakan Signature Secret Key, Order ID, nominal, dan mata uang.
+- Sinkronisasi status pembayaran dan transaksi dengan database.
+- Pembayaran CASH melalui konfirmasi manual petugas/pengelola.
+
+**Penyelesaian sebelum Production:**
+1. Selesaikan pengujian end-to-end BCA, BNI, QRIS, pembayaran berhasil, pembatalan, dan kedaluwarsa.
+2. Verifikasi seluruh delapan test case modul Payment.
+3. Lengkapi audit keamanan, bukti pembayaran, dan kesiapan operasional pengelola.
+4. Konfigurasikan kredensial serta Notification URL Production setelah akun Production siap. Jangan gunakan Sandbox Key pada Production.
+
+**Catatan keamanan webhook:** Signature Midtrans diverifikasi menggunakan rumus `SHA512(order_id + status_code + gross_amount + SignatureSecretKey)`. Signature Secret Key disimpan di `.env` dan tidak boleh dikirim ke frontend atau repository.
 
 ---
 

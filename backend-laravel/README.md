@@ -102,7 +102,7 @@ Semua endpoint di bawah memakai prefix `/api/v1`.
 | GET | `/favorites` | Lihat favorit sendiri |
 | POST / DELETE | `/favorites/{lapangan_id}` | Tambahkan/hapus favorit |
 | POST | `/transactions/{transaksi_id}/payments` | Mencatat permintaan pembayaran |
-| POST | `/payments/{pembayaran_id}/mock-confirm` | Konfirmasi simulasi pembayaran, hanya `APP_ENV=local` |
+| POST | `/management/payments/{pembayaran_id}/confirm-cash` | Konfirmasi pembayaran tunai oleh admin/pengelola yang berwenang atas transaksi |
 
 Contoh body booking lapangan:
 
@@ -170,11 +170,12 @@ Untuk membuat pengelola lewat endpoint admin, kirim `role: "pengelola"` dan `nam
 
 ## 7. Catatan integrasi pembayaran dan produksi
 
-1. `mock-confirm` sengaja hanya aktif di environment `local`, untuk pengujian alur UI.
-2. Gateway sungguhan belum dipilih atau dikonfigurasi. Implementasikan pembuatan charge, signature callback resmi provider, verifikasi nominal/reference, dan pemrosesan refund berdasarkan dokumentasi provider sebelum produksi.
-3. Set `PAYMENT_WEBHOOK_SECRET` ke nilai acak yang kuat dan gunakan HTTPS pada server. Secret header pada template ini adalah proteksi minimal; provider yang digunakan sebaiknya memakai signature/timestamp sesuai spesifikasinya.
-4. Ganti password seluruh akun demo, batasi CORS dengan domain frontend resmi, dan nonaktifkan `APP_DEBUG` pada produksi.
-5. Untuk mengulang seluruh database saat development, `php artisan migrate:fresh --seed` **menghapus semua tabel dan data**. Jangan jalankan pada database berisi data penting.
+1. Pembayaran online menggunakan Midtrans Snap. Simpan Server Key, Client Key, dan Signature Secret hanya pada `.env`; jangan commit kredensial ke repository.
+2. Webhook Midtrans diverifikasi menggunakan Signature Secret Key, order ID, nominal, dan mata uang. Gunakan HTTPS publik untuk URL notifikasi; ngrok hanya untuk pengujian lokal.
+3. Pembayaran CASH tetap berstatus menunggu sampai admin/pengelola yang berwenang mengonfirmasi uang diterima secara langsung melalui endpoint `confirm-cash`.
+4. Endpoint konfirmasi demo `mock-confirm` tidak disediakan agar pelanggan tidak dapat mengubah pembayaran online menjadi berhasil dari sisi aplikasi.
+5. Ganti password seluruh akun demo, batasi CORS dengan domain frontend resmi, dan nonaktifkan `APP_DEBUG` pada produksi.
+6. Untuk mengulang seluruh database saat development, `php artisan migrate:fresh --seed` **menghapus semua tabel dan data**. Jangan jalankan pada database berisi data penting.
 
 ## 8. Catatan tentang ERD
 

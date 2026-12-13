@@ -113,6 +113,7 @@
     cancelTransaction: (id, alasan) => request(`/transactions/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: { alasan } }),
     createPayment: (id, data) => request(`/transactions/${encodeURIComponent(id)}/payments`, { method: 'POST', body: data }),
     confirmDemoPayment: (id) => request(`/payments/${encodeURIComponent(id)}/mock-confirm`, { method: 'POST', body: {} }),
+    confirmCashPayment: (id) => request(`/payments/${encodeURIComponent(id)}/confirm-cash`, { method: 'POST', body: {} }),
     me: () => request('/auth/me'),
     profile: () => request('/user/profile'),
     updateProfile: (data) => request('/user/profile', { method: 'PUT', body: data }),

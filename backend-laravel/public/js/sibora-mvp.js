@@ -49,7 +49,10 @@
       <td>${esc(readNested(row))}</td>
       <td class="mvp-number">${money(txnAmount(row))}</td>
       <td>${statusPill(row.status)}</td>
-      ${options.manager ? `<td><button class="mvp-btn mvp-btn-small mvp-btn-secondary" data-action="txn-detail" data-id="${esc(row.transaksi_id)}">Detail</button></td>` : ''}
+      ${options.manager ? (() => {
+        const cashPending = (row.pembayaran || []).find(payment => payment.metode === 'cash' && payment.status === 'menunggu');
+        return `<td><div class="mvp-actions"><button class="mvp-btn mvp-btn-small mvp-btn-secondary" data-action="txn-detail" data-id="${esc(row.transaksi_id)}">Detail</button>${cashPending ? `<button class="mvp-btn mvp-btn-small mvp-btn-primary" data-action="cash-confirm" data-payment-id="${esc(cashPending.pembayaran_id)}">Konfirmasi CASH</button>` : ''}</div></td>`;
+      })() : ''}
     </tr>`).join('');
   }
   function updateUserCache(user) { if (user) sessionStorage.setItem('sibora_api_user', JSON.stringify(user)); }
@@ -310,7 +313,7 @@
   async function showTransactionDetail(id) {
     try {
       const resp = await API.transaction(id); const t = resp.data || resp;
-      const bp = t.booking_lapangan; const payment = (t.pembayaran || [])[0]; const cancel = t.pembatalan;
+      const bp = t.booking_lapangan; const payments = [...(t.pembayaran || [])].sort((a,b) => Number(a.pembayaran_id || 0) - Number(b.pembayaran_id || 0)); const payment = payments[payments.length - 1] || null; const cancel = t.pembatalan;
       openModal(`Detail ${t.kode_booking || `TRX-${id}`}`,'Rincian transaksi dari database.', `<div class="mvp-detail-grid">
         <div><span>Status transaksi</span><strong>${esc(statusLabel(t.status))}</strong></div><div><span>Total</span><strong>${money(t.total_bayar)}</strong></div>
         <div><span>Nama pelanggan</span><strong>${esc(t.nama_penyewa || '—')}</strong></div><div><span>Email</span><strong>${esc(t.email_penyewa || '—')}</strong></div>
@@ -520,7 +523,7 @@
     const button=target.closest('[data-action], .mvp-favorite-toggle');if(!button)return;
     const action=button.dataset.action;
     if(button.matches('.mvp-favorite-toggle')){event.preventDefault();event.stopImmediatePropagation();await toggleFavorite(button);return;}
-    const simpleActions=new Set(['email-add','email-delete','retry-profile','retry-revenue','report-reset','export-monthly','report-print','export-venues','booking-filter','booking-reset','txn-detail','refresh-venues','venue-create','venue-edit','venue-delete','refresh-equipments','equipment-create','equipment-edit','equipment-delete','admin-user-create','admin-user-edit','admin-user-reset','admin-user-disable','admin-user-refresh','admin-user-print','admin-user-filter-reset','export-transactions','favorite-remove']);
+    const simpleActions=new Set(['email-add','email-delete','retry-profile','retry-revenue','report-reset','export-monthly','report-print','export-venues','booking-filter','booking-reset','txn-detail','cash-confirm','refresh-venues','venue-create','venue-edit','venue-delete','refresh-equipments','equipment-create','equipment-edit','equipment-delete','admin-user-create','admin-user-edit','admin-user-reset','admin-user-disable','admin-user-refresh','admin-user-print','admin-user-filter-reset','export-transactions','favorite-remove']);
     if(!simpleActions.has(action))return;
     event.preventDefault();event.stopImmediatePropagation();
     try{
@@ -536,6 +539,7 @@
         case 'booking-filter': {const search=$('#mvpBookingSearch')?.value.trim()||'';const status=$('#mvpBookingStatus')?.value||'';const url=new URL(location.href);if(search)url.searchParams.set('search',search);else url.searchParams.delete('search');if(status)url.searchParams.set('status',status);else url.searchParams.delete('status');history.replaceState({},'',url);await loadManagerTransactions(1);break;}
         case 'booking-reset': history.replaceState({},'',pageName());await loadManagerTransactions(1);break;
         case 'txn-detail': await showTransactionDetail(button.dataset.id);break;
+        case 'cash-confirm': { if (!confirm('Pastikan uang tunai sudah diterima dari pelanggan sebelum mengonfirmasi pembayaran ini.')) break; const result = await API.confirmCashPayment(button.dataset.paymentId); toast(result.message || 'Pembayaran CASH dikonfirmasi.'); await loadManagerTransactions(managerTxPage); break; }
         case 'refresh-venues': catalogsCache=null;await loadManagerVenues();break;
         case 'venue-create': await openVenueForm();break;
         case 'venue-edit': await openVenueForm(button.dataset.id);break;

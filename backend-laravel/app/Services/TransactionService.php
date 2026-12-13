@@ -26,7 +26,7 @@ class TransactionService
             'biaya_admin' => $fee,
             'total_bayar' => $subtotal + $fee,
             'status' => 'menunggu_pembayaran',
-            'batas_bayar' => now()->addHours((int) config('sibora.payment_deadline_hours', 24)),
+            'batas_bayar' => now(config('app.timezone'))->addMinutes(max(5, (int) config('sibora.payment_deadline_minutes', 15))),
         ]);
     }
 }

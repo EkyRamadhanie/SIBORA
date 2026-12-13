@@ -3,8 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Konfirmasi Pembayaran - SIBORA</title>
-    <link rel="stylesheet" href="css/style.css?v=dashboard-history-v5" />
+    <title>Pembayaran - SIBORA</title>
+    <link rel="stylesheet" href="css/style.css?v=payment-flow-v7" />
   </head>
   <body style="background-color: #eaf4ee">
     <!-- Navbar -->
@@ -18,7 +18,7 @@
     <!-- Progress Stepper -->
     <!-- Content Pembayaran -->
     <main class="booking-page-container" style="margin-top: 10px">
-      <div class="booking-two-columns">
+      <div class="booking-two-columns" id="paymentCheckout">
         <!-- Kolom Kiri: Detail Pesanan & Metode Bayar -->
         <div>
           <!-- Detail Pesanan -->
@@ -34,7 +34,7 @@
               <h3 style="font-size: 1.15rem; font-weight: 700; color: #14382c">
                 Detail Pesanan
               </h3>
-              <span class="payment-badge-status">MENUNGGU PEMBAYARAN</span>
+              <span class="payment-badge-status" id="paymentStatusBadge">MENUNGGU PEMBAYARAN</span>
             </div>
 
             <div
@@ -48,8 +48,9 @@
             >
               <div style="display: flex; align-items: center; gap: 14px">
                 <img
-                  src="assets/images/venue_qpremier.jpg"
-                  alt="Q Premier Mini Soccer"
+                  src="assets/images/sports_bg.jpg"
+                  alt="Fasilitas yang dipesan"
+                  id="paymentVenueImage"
                   style="
                     width: 70px;
                     height: 50px;
@@ -61,13 +62,13 @@
                   <h4
                     style="font-size: 1.05rem; font-weight: 700; color: #111111"
                   >
-                    Q Premier Mini Soccer
+                    Fasilitas yang dipesan
                   </h4>
                   <p style="font-size: 0.8rem; color: #666666">
-                    Minggu, 24 Nov 2024
+                    <span id="paymentBookingDate">Memuat tanggal booking…</span>
                   </p>
                   <p style="font-size: 0.8rem; color: #666666">
-                    19:00 - 20:00 (1 jam)
+                    <span id="paymentBookingTime">Memuat waktu booking…</span>
                   </p>
                 </div>
               </div>
@@ -84,14 +85,14 @@
                     display: block;
                     margin-bottom: 4px;
                   "
-                  >Ahmad Fauzi</strong
+                  id="paymentRenterName">-</strong
                 >
                 <small
                   style="font-size: 0.75rem; color: #888888; display: block"
                   >ID Booking</small
                 >
                 <strong style="font-size: 0.85rem; color: #184e37"
-                  >SBR-20241124-089</strong
+                  id="paymentBookingCode">-</strong
                 >
               </div>
             </div>
@@ -118,7 +119,7 @@
                 data-method="bca"
               >
                 <span style="font-size: 1.4rem">🏛</span>
-                BANK BCA
+                BCA VIRTUAL ACCOUNT
               </button>
               <button
                 type="button"
@@ -126,7 +127,7 @@
                 data-method="bni"
               >
                 <span style="font-size: 1.4rem">🏛</span>
-                BANK BNI
+                BNI VIRTUAL ACCOUNT
               </button>
               <button
                 type="button"
@@ -145,19 +146,25 @@
                 CASH
               </button>
             </div>
+            <small id="paymentMethodSwitchInfo" class="payment-method-note" aria-live="polite">
+              Memilih metode tidak langsung menghubungi Midtrans. Penggantian metode dibatasi maksimal 3 kali per booking.
+            </small>
 
             <!-- Countdown Banner -->
             <div class="countdown-box-yellow">
-              <span>SELESAIKAN DALAM WAKTU</span>
-              <h3 id="paymentTimer">24:00:00</h3>
+              <span>SISA WAKTU PEMBAYARAN</span>
+              <h3 id="paymentTimer" aria-live="off">--:--:--</h3>
+              <small id="paymentDeadlineText" class="payment-deadline-text">Memuat batas pembayaran…</small>
+              <small class="payment-expiry-sync-note">Batas pembayaran tersimpan di server dan tidak berubah saat halaman dimuat ulang. Saat waktu habis, SIBORA memeriksa status pembayaran sebelum melepas slot.</small>
             </div>
 
-            <div style="margin-top: 10px; font-size: 0.85rem; color: #555555">
-              Nama Penerima:
-              <strong style="color: #111111"
-                >PT SIBORA OLAHRAGA INDONESIA</strong
-              >
-            </div>
+            <p class="payment-method-note">
+              Untuk BCA, BNI, dan QRIS, instruksi pembayaran resmi ditampilkan melalui Midtrans.
+              Setelah popup Midtrans ditutup, Anda dapat mengganti metode termasuk ke CASH.
+              SIBORA akan membatalkan Snap session atau transaksi online lama dan memverifikasi
+              statusnya sebelum mengaktifkan metode baru. Batas waktu booking tidak diulang.
+              Pembayaran CASH baru dianggap berhasil setelah petugas/pengelola mengonfirmasi penerimaan uang.
+            </p>
           </section>
         </div>
 
@@ -167,21 +174,27 @@
             <div class="summary-card-header">Ringkasan Pembayaran</div>
             <div class="summary-card-body">
               <div class="summary-row">
-                <span>Sewa Lapangan (1 Jam)</span>
-                <span>Rp 150.000</span>
+                <span>Subtotal</span>
+                <span id="paymentSubtotal">-</span>
               </div>
               <div class="summary-row">
-                <span>Biaya Layanan</span>
-                <span>Rp 2.000</span>
+                <span>Biaya administrasi</span>
+                <span id="paymentAdminFee">-</span>
+              </div>
+              <div class="summary-row">
+                <span>Sudah dibayar</span>
+                <span id="paymentPaidAmount">Rp 0</span>
               </div>
 
               <div class="summary-divider"></div>
 
+              <div class="summary-row payment-remaining-row">
+                <span>Sisa tagihan</span>
+                <strong id="paymentRemainingAmount">-</strong>
+              </div>
               <div class="summary-total-row">
-                <span>Total Bayar</span>
-                <strong style="color: #184e37; font-size: 1.3rem"
-                  >Rp 152.000</strong
-                >
+                <span>Yang dibayar sekarang</span>
+                <strong id="paymentDueAmount" style="color: #184e37; font-size: 1.3rem">-</strong>
               </div>
 
               <button
@@ -192,6 +205,19 @@
               >
                 Konfirmasi Pembayaran
               </button>
+
+
+              <button
+                type="button"
+                id="btnCancelBooking"
+                class="btn-confirm-booking-next is-hidden"
+                style="background:#fff;color:#a12d2d;border:1.5px solid #c75a5a;margin-bottom:10px"
+              >
+                Batalkan Booking
+              </button>
+              <p id="cancelBookingHint" style="font-size:0.78rem;color:#66736d;line-height:1.45;margin:0 0 12px">
+                Pembatalan dapat dilakukan langsung dari halaman ini. Jika pembayaran sudah diterima, pengembalian dana akan dicatat untuk diproses petugas.
+              </p>
 
               <button
                 type="button"
@@ -204,7 +230,7 @@
                   margin-bottom: 10px;
                 "
               >
-                🖨️ Cetak Struk Pembayaran
+                🖨️ Cetak / Simpan PDF
               </button>
 
               <a
@@ -245,112 +271,11 @@
       </div>
     </main>
 
-    <!-- ==========================================================
-       POP-UP PEMBAYARAN BERHASIL (MODAL)
-       ========================================================== -->
-    <div id="modalPembayaranBerhasil" class="modal-overlay">
-      <div class="success-modal-card">
-        <!-- Header Hijau Melengkung -->
-        <div class="success-header-green">
-          <div class="success-check-circle">✓</div>
-          <h3>Pembayaran Berhasil!</h3>
-          <p>Booking kamu telah dikonfirmasi</p>
-        </div>
+    <section id="paymentResultPanel" class="payment-result-panel is-hidden" aria-live="polite"></section>
 
-        <!-- Detail Tiket & Kode Booking -->
-        <div class="success-body">
-          <div class="booking-code-card">
-            <div>
-              <span>KODE BOOKING</span>
-              <strong id="kodeBookingText">SIB-2025-0712</strong>
-            </div>
-            <button
-              type="button"
-              class="btn-copy-code"
-              onclick="copyKodeBooking()"
-            >
-              Salin
-            </button>
-          </div>
-
-          <div class="success-receipt-heading">RINCIAN PEMBAYARAN</div>
-          <div class="success-info-list">
-            <div class="success-info-row">
-              <span class="label">Item</span>
-              <span class="val">Q Premier Mini Soccer</span>
-            </div>
-            <div class="success-info-row">
-              <span class="label">Tanggal</span>
-              <span class="val">Sabtu, 12 Juli 2026</span>
-            </div>
-            <div class="success-info-row">
-              <span class="label">Waktu</span>
-              <span class="val">10.00 – 11.00 WIB</span>
-            </div>
-            <div class="success-info-row">
-              <span class="label">Penyewa</span>
-              <span class="val">Ahmad Fauzi</span>
-            </div>
-            <div class="success-info-row">
-              <span class="label">Metode bayar</span>
-              <span class="val">Transfer Bank BCA</span>
-            </div>
-            <div class="success-info-row">
-              <span class="label">Ref. pembayaran</span>
-              <span class="val">-</span>
-            </div>
-            <div class="success-info-row">
-              <span class="label">Waktu pembayaran</span>
-              <span class="val">-</span>
-            </div>
-            <div class="success-info-row success-payment-status-row">
-              <span class="label">Status pembayaran</span>
-              <span class="val" id="successPaymentStatusText">LUNAS</span>
-            </div>
-            <div class="success-info-row">
-              <span class="label">Total dibayar</span>
-              <span
-                class="val"
-                style="color: #00aa4b; font-size: 1.15rem; font-weight: 800"
-                >Rp 152.000</span
-              >
-            </div>
-          </div>
-
-          <div class="success-alert-green">
-            <span>🔔</span>
-            <span
-              >Pembayaran berhasil dicatat. Simpan atau cetak struk ini dan
-              tunjukkan kode booking saat tiba di lokasi.</span
-            >
-          </div>
-
-          <button
-            type="button"
-            class="btn-download-success"
-            id="btnPrintPaymentReceipt"
-          >
-            <span>🖨️</span> Cetak Struk Pembayaran
-          </button>
-
-          <a href="index.html" class="btn-home-success">
-            <span>🏠</span> Kembali ke Beranda
-          </a>
-
-          <button
-            type="button"
-            class="btn-download-success"
-            onclick="unduhBuktiBooking()"
-          >
-            <span>📥</span> Unduh Bukti Booking
-          </button>
-        </div>
-      </div>
-    </div>
-
-    <script src="js/app.js?v=dashboard-history-v5"></script>
-    <script src="js/sibora-api.js?v=dashboard-history-v5"></script>
-    <script src="js/sibora-integration.js?v=dashboard-history-v5"></script>
-    <script src="js/sibora-mvp.js?v=dashboard-history-v5"></script>
+    <script src="js/app.js?v=payment-flow-v7"></script>
+    <script src="js/sibora-api.js?v=payment-flow-v7"></script>
+    <script src="js/sibora-integration.js?v=payment-flow-v7"></script>
+    <script src="js/sibora-mvp.js?v=payment-flow-v7"></script>
   </body>
 </html>

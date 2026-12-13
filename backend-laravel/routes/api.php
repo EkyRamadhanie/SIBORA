@@ -50,6 +50,7 @@ Route::prefix('v1')->group(function () {
         // Pembayaran: konfirmasi demo hanya dapat dijalankan di APP_ENV=local.
         Route::post('/transactions/{transaksi}/payments', [PaymentController::class, 'store']);
         Route::post('/payments/{pembayaran}/mock-confirm', [PaymentController::class, 'mockConfirm']);
+        Route::post('/payments/{pembayaran}/confirm-cash', [PaymentController::class, 'confirmCash']);
 
         // Endpoint pengelola dan admin. Controller tetap memeriksa role dan kepemilikan data.
         Route::get('/management/transactions', [BookingController::class, 'managementIndex']);

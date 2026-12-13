@@ -19,7 +19,6 @@ document.addEventListener('DOMContentLoaded', () => {
   initLapanganFilter();
   initPeralatanFilter();
   initJadwalVenueSelect();
-  initPaymentFlow();
   initBookingTimeSlots();
   initAdminManagement();
 });
@@ -493,42 +492,23 @@ window.updateRentCalc = function() {
   if (totalEl) totalEl.textContent = `Rp ${total.toLocaleString('id-ID')}`;
 };
 
-// 10. Alur Konfirmasi Pembayaran & Modal Berhasil
-function initPaymentFlow() {
-  const methodButtons = document.querySelectorAll('.payment-method-btn');
-  methodButtons.forEach(btn => {
-    btn.addEventListener('click', () => {
-      methodButtons.forEach(b => b.classList.remove('active'));
-      btn.classList.add('active');
-    });
-  });
+// Utilitas kode booking pada halaman hasil pembayaran.
+window.copyKodeBooking = async function() {
+  const kode = document.querySelector('#kodeBookingText')?.textContent?.trim();
+  if (!kode || kode === '-') {
+    alert('Kode booking belum tersedia.');
+    return;
+  }
 
-  const btnConfirm = document.querySelector('#btnKonfirmasiBayar');
-  const successModal = document.querySelector('#modalPembayaranBerhasil');
-
-  btnConfirm?.addEventListener('click', () => {
-    if (successModal) successModal.classList.add('active');
-  });
-}
-
-window.copyRekening = function() {
-  const rek = document.querySelector('#rekeningText')?.textContent || '1234 5678 9012';
-  navigator.clipboard?.writeText(rek);
-  alert(`Nomor rekening ${rek} berhasil disalin!`);
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('Clipboard tidak tersedia.');
+    await navigator.clipboard.writeText(kode);
+    alert(`Kode booking ${kode} berhasil disalin.`);
+  } catch (_) {
+    alert('Browser tidak mengizinkan penyalinan otomatis. Silakan salin kode booking secara manual.');
+  }
 };
 
-window.copyKodeBooking = function() {
-  const kode = document.querySelector('#kodeBookingText')?.textContent || 'SIB-2025-0712';
-  navigator.clipboard?.writeText(kode);
-  alert(`Kode booking ${kode} berhasil disalin!`);
-};
-
-window.unduhBuktiBooking = function() {
-  alert('Bukti booking sedang diunduh (Simulasi Bukti PDF SIBORA).');
-  window.print();
-};
-
-// ==========================================================
 // 11. Modul Administrator - Manajemen Akun
 // ==========================================================
 function initAdminManagement() {

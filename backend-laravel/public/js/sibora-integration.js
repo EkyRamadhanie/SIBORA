@@ -24,9 +24,14 @@
     }[char]));
     const money = (value) => `Rp ${Number(value || 0).toLocaleString('id-ID')}`;
     const todayIso = () => {
-        const now = new Date();
-        const local = new Date(now.getTime() - now.getTimezoneOffset() * 60000);
-        return local.toISOString().slice(0, 10);
+        const parts = new Intl.DateTimeFormat('en-CA', {
+            timeZone: 'Asia/Makassar',
+            year: 'numeric',
+            month: '2-digit',
+            day: '2-digit',
+        }).formatToParts(new Date());
+        const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+        return `${values.year}-${values.month}-${values.day}`;
     };
     const datePretty = (value) => {
         if (!value)
@@ -873,185 +878,564 @@
             await loadBookingSchedule();
         }
     }
-    function fillPaymentPage(transaction) {
-        if (!transaction) {
-            window.alert('Data transaksi tidak ditemukan. Silakan buka kembali riwayat atau halaman pembayaran.');
-            return;
-        }
-        const booking = transaction.booking_lapangan;
-        const equipmentRentals = transaction.sewa_peralatan || [];
-        const itemName = booking?.lapangan?.nama || equipmentRentals.map((row) => row.peralatan?.nama).filter(Boolean).join(', ') || 'Sewa Peralatan';
-        const dateRaw = booking?.tanggal || equipmentRentals[0]?.tanggal_sewa;
-        const start = booking?.jam_mulai || equipmentRentals[0]?.waktu_mulai;
-        const end = booking?.jam_selesai || equipmentRentals[0]?.waktu_selesai;
-        const duration = booking?.durasi_jam || equipmentRentals[0]?.durasi_jam || '';
-        const image = $('.white-panel-card .selected-item-thumb');
-        const detailPanel = $('.white-panel-card');
-        const h4 = $('h4', detailPanel || document);
-        const paragraphs = $$('p', $('.white-panel-card div[style*="display: flex; align-items: center"]') || detailPanel || document);
-        if (h4)
-            h4.textContent = itemName;
-        if (paragraphs[0])
-            paragraphs[0].textContent = datePretty(dateRaw);
-        if (paragraphs[1])
-            paragraphs[1].textContent = `${timePretty(start)} - ${timePretty(end)} (${duration} jam)`;
-        const right = $('.white-panel-card div[style*="text-align: right"]');
-        const rightStrong = $$('strong', right || document);
-        if (rightStrong[0])
-            rightStrong[0].textContent = transaction.nama_penyewa || currentProfile().nama_lengkap || currentUser().username || '-';
-        if (rightStrong[1])
-            rightStrong[1].textContent = transaction.kode_booking || '-';
-        const badge = $('.payment-badge-status');
-        if (badge)
-            badge.textContent = String(transaction.status || 'menunggu_pembayaran').replaceAll('_', ' ').toUpperCase();
-        const rows = $$('.sidebar-summary-card .summary-row');
-        if (rows[0]?.children[1])
-            rows[0].children[1].textContent = money(transaction.subtotal);
-        if (rows[1]?.children[1])
-            rows[1].children[1].textContent = money(transaction.biaya_admin);
-        const total = $('.sidebar-summary-card .summary-total-row strong');
-        if (total)
-            total.textContent = money(transaction.total_bayar);
-        const successCode = $('#kodeBookingText');
-        if (successCode)
-            successCode.textContent = transaction.kode_booking || '-';
-        const paymentRecord = (transaction.pembayaran || []).slice(-1)[0] || {};
-        const successRows = $$('.success-info-row');
-        const successValues = [
-            itemName,
-            datePretty(dateRaw),
-            `${timePretty(start)} – ${timePretty(end)}${duration ? ` (${duration} jam)` : ''}`,
-            transaction.nama_penyewa || currentProfile().nama_lengkap || currentUser().username || '-',
-            String(paymentRecord.metode || 'transfer_bank').replaceAll('_', ' ').toUpperCase(),
-            String(paymentRecord.ref_gateway || '-'),
-            paymentRecord.waktu_bayar ? dateTimeText(paymentRecord.waktu_bayar) : '-',
-            (transaction.status === 'lunas' || paymentRecord.status === 'berhasil') ? 'LUNAS' : String(transaction.status || 'MENUNGGU').replaceAll('_', ' ').toUpperCase(),
-            money(transaction.total_bayar),
-        ];
-        successRows.forEach((row, index) => {
-            const value = $('.val', row);
-            if (value && successValues[index] !== undefined)
-                value.textContent = successValues[index];
+function getPaymentSummary(transaction) {
+    const payments = [...(transaction?.pembayaran || [])].sort(
+        (a, b) => Number(a.pembayaran_id || 0) - Number(b.pembayaran_id || 0)
+    );
+    const successfulPayments = payments.filter(payment => payment.status === 'berhasil');
+    const latest = payments[payments.length - 1] || null;
+    const pending = [...payments].reverse().find(payment => payment.status === 'menunggu') || null;
+    const total = Number(transaction?.total_bayar || 0);
+    const paid = successfulPayments.reduce((sum, payment) => sum + Number(payment.jumlah || 0), 0);
+    const remaining = Math.max(0, total - paid);
+
+    return { payments, successfulPayments, latest, pending, total, paid, remaining };
+}
+
+function paymentStatusLabel(status) {
+    return ({
+        menunggu_pembayaran: 'Menunggu pembayaran',
+        dp: 'Dibayar sebagian',
+        lunas: 'Lunas',
+        batal: 'Dibatalkan',
+        kedaluwarsa: 'Kedaluwarsa',
+        menunggu: 'Menunggu',
+        berhasil: 'Berhasil',
+        gagal: 'Gagal',
+        dikembalikan: 'Dikembalikan',
+    })[String(status || '').toLowerCase()] || String(status || 'Belum tersedia').replaceAll('_', ' ');
+}
+
+function paymentMethodLabel(method) {
+    return ({
+        bca: 'BCA Virtual Account',
+        bni: 'BNI Virtual Account',
+        qris: 'QRIS',
+        cash: 'Tunai (CASH)',
+        transfer_bank: 'Transfer bank',
+    })[String(method || '').toLowerCase()] || String(method || '-').replaceAll('_', ' ').toUpperCase();
+}
+
+function isTransactionPaid(transaction) {
+    if (['batal', 'kedaluwarsa'].includes(transaction?.status)) return false;
+    const summary = getPaymentSummary(transaction);
+    return transaction?.status === 'lunas' ||
+        (summary.total > 0 && summary.paid >= summary.total - 0.01);
+}
+
+function isDeadlinePassed(transaction) {
+    const deadline = parsePaymentDeadline(transaction?.batas_bayar);
+    return Number.isFinite(deadline) && deadline <= Date.now();
+}
+
+function fillPaymentPage(transaction, preserveSelectedMethod = false) {
+    if (!transaction) return;
+
+    const booking = transaction.booking_lapangan;
+    const equipmentRentals = transaction.sewa_peralatan || [];
+    const itemName = booking?.lapangan?.nama || equipmentRentals
+        .map(row => row.peralatan?.nama).filter(Boolean).join(', ') || 'Sewa Peralatan';
+    const dateRaw = booking?.tanggal || equipmentRentals[0]?.tanggal_sewa;
+    const start = booking?.jam_mulai || equipmentRentals[0]?.waktu_mulai;
+    const end = booking?.jam_selesai || equipmentRentals[0]?.waktu_selesai;
+    const duration = booking?.durasi_jam || equipmentRentals[0]?.durasi_jam || '';
+    const summary = getPaymentSummary(transaction);
+
+    const itemNode = $('#paymentItemName') || $('.white-panel-card h4');
+    if (itemNode) itemNode.textContent = itemName;
+    const dateNode = $('#paymentBookingDate');
+    if (dateNode) dateNode.textContent = datePretty(dateRaw);
+    const timeNode = $('#paymentBookingTime');
+    if (timeNode) timeNode.textContent = `${timePretty(start)} – ${timePretty(end)}${duration ? ` (${duration} jam)` : ''}`;
+    const renterNode = $('#paymentRenterName');
+    if (renterNode) renterNode.textContent = transaction.nama_penyewa || currentProfile().nama_lengkap || currentUser().username || '-';
+    const bookingNode = $('#paymentBookingCode');
+    if (bookingNode) bookingNode.textContent = transaction.kode_booking || '-';
+
+    const badge = $('#paymentStatusBadge');
+    if (badge) {
+        const pendingCash = summary.pending?.metode === 'cash';
+        const latestStatus = summary.latest?.status;
+        badge.textContent = pendingCash
+            ? 'MENUNGGU KONFIRMASI TUNAI'
+            : latestStatus === 'gagal'
+                ? 'PEMBAYARAN GAGAL · DAPAT DIULANGI'
+                : latestStatus === 'dikembalikan'
+                    ? 'PEMBAYARAN DIKEMBALIKAN'
+                    : paymentStatusLabel(transaction.status).toUpperCase();
+        badge.dataset.status = latestStatus || transaction.status || 'menunggu_pembayaran';
+    }
+
+    if ($('#paymentSubtotal')) $('#paymentSubtotal').textContent = money(transaction.subtotal);
+    if ($('#paymentAdminFee')) $('#paymentAdminFee').textContent = money(transaction.biaya_admin);
+    if ($('#paymentPaidAmount')) $('#paymentPaidAmount').textContent = money(summary.paid);
+    if ($('#paymentRemainingAmount')) $('#paymentRemainingAmount').textContent = money(summary.remaining);
+    if ($('#paymentDueAmount')) $('#paymentDueAmount').textContent = money(summary.remaining);
+
+    const deadlineNode = $('#paymentDeadlineText');
+    if (deadlineNode) {
+        deadlineNode.textContent = transaction.batas_bayar
+            ? `${dateTimeText(transaction.batas_bayar)} WITA`
+            : 'Batas pembayaran tidak tersedia';
+    }
+
+    const image = $('#paymentVenueImage');
+    if (image && booking?.lapangan?.foto) image.src = venueImage(booking.lapangan);
+
+    // Pada pemuatan awal, pilih metode percobaan terakhir. Saat pelanggan sudah
+    // memilih metode lain, jangan timpa pilihannya oleh refresh/polling otomatis.
+    if (summary.pending?.metode && !preserveSelectedMethod && !paymentMethodSelectionDirty) {
+        $$('.payment-method-btn').forEach(button => {
+            button.classList.toggle('active', button.dataset.method === summary.pending.metode);
         });
-        const successMail = $('.success-alert-green strong');
-        if (successMail)
-            successMail.textContent = transaction.email_penyewa || currentUser().email || '-';
-        if (image && booking?.lapangan?.foto)
-            image.src = venueImage(booking.lapangan);
-        if (transaction.status === 'lunas' || (transaction.pembayaran || []).some((p) => p.status === 'berhasil')) {
-            const button = $('#btnKonfirmasiBayar');
-            if (button) {
-                button.disabled = true;
-                button.textContent = 'Pembayaran Sudah Lunas';
-            }
-            $('#btnPrintPaymentReceiptPage')?.classList.remove('is-hidden');
-        }
     }
-    function printReceipt(transaction, title = 'Struk Pembayaran SIBORA', targetWindow = null) {
-        if (!transaction)
-            return;
-        const booking = transaction.booking_lapangan;
-        const rentals = transaction.sewa_peralatan || [];
-        const payment = (transaction.pembayaran || []).slice(-1)[0] || {};
-        const item = booking?.lapangan?.nama || rentals.map(r => r.peralatan?.nama).filter(Boolean).join(', ') || 'Sewa Peralatan';
-        const date = booking?.tanggal || rentals[0]?.tanggal_sewa;
-        const start = booking?.jam_mulai || rentals[0]?.waktu_mulai;
-        const end = booking?.jam_selesai || rentals[0]?.waktu_selesai;
-        const status = transaction.status === 'lunas' || payment.status === 'berhasil' ? 'LUNAS' : String(transaction.status || 'MENUNGGU').replaceAll('_', ' ').toUpperCase();
-        const subtotal = transaction.subtotal ?? (booking?.subtotal ?? rentals.reduce((sum, row) => sum + Number(row.subtotal || row.jumlah || 0), 0));
-        const adminFee = transaction.biaya_admin ?? 0;
-        const total = transaction.total_bayar ?? (Number(subtotal || 0) + Number(adminFee || 0));
-        const html = `<!doctype html><html lang="id"><head><meta charset="utf-8"><title>${esc(title)}</title><style>body{font-family:Arial,sans-serif;background:#f4f6f4;padding:24px;color:#18251f}.receipt{max-width:430px;margin:auto;background:#fff;border:1px solid #dfe7e1;border-radius:16px;padding:24px}h1{font-size:22px;margin:0 0 4px;color:#184e37}p{margin:4px 0;color:#66736d;font-size:13px}.code{background:#eef7f1;border-radius:10px;padding:14px;margin:18px 0;text-align:center}.code strong{display:block;font-size:18px;color:#184e37;letter-spacing:1px}.row{display:flex;justify-content:space-between;gap:16px;padding:9px 0;border-bottom:1px dashed #d9e2dc;font-size:14px}.row strong{text-align:right}.total{font-size:18px;font-weight:800;color:#184e37;border-bottom:0}.badge{display:inline-block;padding:6px 10px;border-radius:999px;background:#e7f7ed;color:#137342;font-weight:700;font-size:12px}@media print{body{padding:0;background:#fff}.receipt{border:0}}</style></head><body><div class="receipt"><h1>SIBORA</h1><p>${esc(title)}</p><div class="code"><span>Kode Booking</span><strong>${esc(transaction.kode_booking || '-')}</strong></div><div class="row"><span>Fasilitas</span><strong>${esc(item)}</strong></div><div class="row"><span>Tanggal</span><strong>${esc(dateText(date))}</strong></div><div class="row"><span>Waktu</span><strong>${esc(start ? `${timePretty(start)} - ${timePretty(end)}` : '-')}</strong></div><div class="row"><span>Nama penyewa</span><strong>${esc(transaction.nama_penyewa || '-')}</strong></div><div class="row"><span>Metode</span><strong>${esc(String(payment.metode || '-').replaceAll('_', ' ').toUpperCase())}</strong></div><div class="row"><span>Subtotal</span><strong>${money(subtotal)}</strong></div><div class="row"><span>Biaya admin</span><strong>${money(adminFee)}</strong></div><div class="row total"><span>Total</span><strong>${money(total)}</strong></div><div class="row"><span>Status</span><strong><span class="badge">${esc(status)}</span></strong></div><div class="row"><span>Ref. pembayaran</span><strong>${esc(payment.ref_gateway || '-')}</strong></div><div class="row"><span>Waktu pembayaran</span><strong>${esc(payment.waktu_bayar ? dateTimeText(payment.waktu_bayar) : '-')}</strong></div><p style="margin-top:18px;text-align:center">Terima kasih telah menggunakan SIBORA.</p></div><script>window.onload=()=>window.print();</script></body></html>`;
-        const win = targetWindow || window.open('', '_blank', 'width=520,height=760');
-        if (!win)
-            return window.alert('Popup diblokir browser. Izinkan popup untuk mencetak struk, lalu coba lagi.');
-        win.document.open();
-        win.document.write(html);
-        win.document.close();
+
+    const receiptButton = $('#btnPrintPaymentReceiptPage');
+    if (receiptButton) {
+        receiptButton.classList.toggle('is-hidden', summary.successfulPayments.length === 0);
     }
-    async function initPaymentPage() {
-        if (!$('#btnKonfirmasiBayar'))
-            return;
-        if (isLoggedInNonCustomer()) {
-            denyBookingForNonCustomer();
-            window.location.replace(dashboardPathForRole(currentUser()));
-            return;
-        }
-        const id = sessionStorage.getItem(KEYS.transactionId);
-        const transaction = readTransaction();
-        applyPaymentReturnLink(transaction);
-        if (!id || !transaction) {
-            addStatusNotice($('.booking-page-container') || $('main'), 'Tidak ada transaksi aktif. Silakan buat booking terlebih dahulu.', 'error');
-            const button = $('#btnKonfirmasiBayar');
-            if (button)
-                button.disabled = true;
-            return;
-        }
-        fillPaymentPage(transaction);
-        const methodBtns = $$('.payment-method-btn');
-        methodBtns.forEach((btn) => btn.classList.toggle('active', btn.dataset.method === 'bca'));
-        const isPaid = transaction.status === 'lunas' || (transaction.pembayaran || []).some((p) => p.status === 'berhasil');
-        const confirmButton = $('#btnKonfirmasiBayar');
-        if (confirmButton) {
-            confirmButton.disabled = isPaid;
-            confirmButton.textContent = isPaid
-    ? 'Pembayaran Sudah Lunas'
-    : 'Bayar dengan Midtrans';
+}
+
+function renderPaymentResult(transaction, state) {
+    const panel = $('#paymentResultPanel');
+    if (!panel) return;
+
+    const summary = getPaymentSummary(transaction);
+    const booking = transaction.booking_lapangan;
+    const rentals = transaction.sewa_peralatan || [];
+    const itemName = booking?.lapangan?.nama || rentals.map(row => row.peralatan?.nama).filter(Boolean).join(', ') || 'Sewa Peralatan';
+    const dateRaw = booking?.tanggal || rentals[0]?.tanggal_sewa;
+    const start = booking?.jam_mulai || rentals[0]?.waktu_mulai;
+    const end = booking?.jam_selesai || rentals[0]?.waktu_selesai;
+    const duration = booking?.durasi_jam || rentals[0]?.durasi_jam || '';
+
+    const isSuccess = state === 'success';
+    const isCancelled = state === 'cancelled';
+    const title = isSuccess ? 'Pembayaran Berhasil' : isCancelled ? 'Booking Dibatalkan' : 'Pembayaran Kedaluwarsa';
+    const refundPending = Number(transaction.pembatalan?.jumlah_refund || 0) > 0;
+    const description = isSuccess
+        ? 'Pembayaran telah diverifikasi oleh server SIBORA.'
+        : isCancelled
+            ? (refundPending
+                ? `Booking dibatalkan. Permohonan refund sebesar ${money(transaction.pembatalan.jumlah_refund)} tercatat dengan status ${String(transaction.pembatalan.status_refund || 'menunggu').replaceAll('_', ' ')} dan perlu diproses petugas.`
+                : 'Transaksi ini sudah dibatalkan dan instruksi pembayaran tidak lagi aktif.')
+            : 'Batas waktu pembayaran transaksi ini telah berakhir.';
+    const icon = isSuccess ? '✓' : isCancelled ? '×' : '⌛';
+    const theme = isSuccess ? 'success' : 'danger';
+    const successfulMethods = [...new Set(summary.successfulPayments.map(payment => paymentMethodLabel(payment.metode)))].join(', ') || '-';
+    const references = summary.successfulPayments.map(payment => payment.ref_gateway).filter(Boolean).join(', ') || '-';
+    const paymentTimes = summary.successfulPayments.map(payment => payment.waktu_bayar ? dateTimeText(payment.waktu_bayar) : '').filter(Boolean).join(', ') || '-';
+
+    panel.innerHTML = `
+      <article class="payment-result-card">
+        <header class="payment-result-header is-${theme}">
+          <span class="payment-result-icon" aria-hidden="true">${icon}</span>
+          <div>
+            <span class="payment-result-eyebrow">SIBORA · STATUS TRANSAKSI</span>
+            <h1>${esc(title)}</h1>
+            <p>${esc(description)}</p>
+          </div>
+        </header>
+        <div class="payment-result-body">
+          <div class="payment-result-total">
+            <span>${isSuccess ? 'Total terbayar' : 'Total tagihan'}</span>
+            <strong>${money(isSuccess ? summary.paid : summary.total)}</strong>
+          </div>
+          <div class="payment-result-code">
+            <div><span>KODE BOOKING</span><strong id="kodeBookingText">${esc(transaction.kode_booking || '-')}</strong></div>
+            <button type="button" class="btn-copy-code" onclick="copyKodeBooking()">Salin kode</button>
+          </div>
+          <div class="payment-result-details">
+            <div><span>Fasilitas / peralatan</span><strong>${esc(itemName)}</strong></div>
+            <div><span>Tanggal penggunaan</span><strong>${esc(datePretty(dateRaw))}</strong></div>
+            <div><span>Waktu penggunaan</span><strong>${esc(start ? `${timePretty(start)} – ${timePretty(end)}${duration ? ` (${duration} jam)` : ''}` : '-')}</strong></div>
+            <div><span>Nama penyewa</span><strong>${esc(transaction.nama_penyewa || '-')}</strong></div>
+            <div><span>Metode pembayaran berhasil</span><strong>${esc(successfulMethods)}</strong></div>
+            <div><span>Referensi pembayaran</span><strong>${esc(references)}</strong></div>
+            <div><span>Waktu pembayaran</span><strong>${esc(paymentTimes)}</strong></div>
+            <div><span>Subtotal</span><strong>${money(transaction.subtotal)}</strong></div>
+            <div><span>Biaya administrasi</span><strong>${money(transaction.biaya_admin)}</strong></div>
+            <div><span>Status transaksi</span><strong>${esc(paymentStatusLabel(transaction.status))}</strong></div>
+            ${transaction.pembatalan ? `<div><span>Status pengembalian dana</span><strong>${esc(String(transaction.pembatalan.status_refund || 'tidak_berlaku').replaceAll('_', ' '))}</strong></div>` : ''}
+            <div><span>Sisa tagihan</span><strong>${money(summary.remaining)}</strong></div>
+          </div>
+          <div class="payment-result-actions">
+            ${isSuccess ? '<button type="button" class="mvp-btn mvp-btn-primary" id="btnPrintPaymentReceipt">Cetak / Simpan PDF</button>' : ''}
+            <a class="mvp-btn mvp-btn-secondary" href="riwayat.html">Lihat riwayat pemesanan</a>
+            ${!isSuccess ? '<a class="mvp-btn mvp-btn-secondary" href="index.html">Kembali ke beranda</a>' : ''}
+          </div>
+        </div>
+      </article>`;
+    panel.classList.remove('is-hidden');
+    panel.setAttribute('aria-busy', 'false');
+}
+
+function stopPendingPaymentMonitor() {
+    if (pendingPaymentMonitorInterval) clearInterval(pendingPaymentMonitorInterval);
+    pendingPaymentMonitorInterval = null;
+    pendingPaymentMonitorUntil = 0;
+}
+
+function paymentNeedsResultPage(transaction) {
+    return Boolean(transaction) && (
+        ['batal', 'kedaluwarsa'].includes(transaction.status) || isTransactionPaid(transaction)
+    );
+}
+
+function redirectToPaymentResult(transaction) {
+    if (!$('#paymentCheckout') || !paymentNeedsResultPage(transaction)) return false;
+    if (paymentRedirectStarted) return true;
+
+    const transactionId = transaction.transaksi_id || transaction.id;
+    if (!transactionId) return false;
+
+    stopPendingPaymentMonitor();
+    if (paymentTimerInterval) clearInterval(paymentTimerInterval);
+    paymentTimerInterval = null;
+
+    const target = new URL('pembayaran-hasil.html', window.location.href);
+    target.searchParams.set('transaksi_id', String(transactionId));
+    paymentRedirectStarted = true;
+    window.location.replace(target.href);
+    return true;
+}
+
+function renderPaymentState(transaction) {
+    const checkout = $('#paymentCheckout');
+    const panel = $('#paymentResultPanel');
+    if (!transaction) return 'missing';
+
+    const summary = getPaymentSummary(transaction);
+    let terminalState = null;
+    if (transaction.status === 'batal') terminalState = 'cancelled';
+    else if (transaction.status === 'kedaluwarsa') terminalState = 'expired';
+    else if (isTransactionPaid(transaction)) terminalState = 'success';
+
+    if (terminalState) {
+        redirectToPaymentResult(transaction);
+        return terminalState;
+    }
+
+    if (panel) {
+        panel.classList.add('is-hidden');
+        panel.innerHTML = '';
+    }
+    if (checkout) checkout.classList.remove('is-hidden');
+
+    const container = $('.booking-page-container') || $('main');
+    if (summary.pending?.metode === 'cash') {
+        addStatusNotice(container, 'Permintaan pembayaran CASH sudah dicatat. Pembayaran akan dianggap berhasil setelah dikonfirmasi oleh petugas/pengelola.', 'info');
+    } else if (summary.latest?.status === 'gagal') {
+        addStatusNotice(container, 'Pembayaran sebelumnya gagal atau dibatalkan. Anda dapat mencoba kembali selama batas waktu pembayaran belum berakhir.', 'error');
+    } else if (summary.latest?.status === 'dikembalikan') {
+        addStatusNotice(container, 'Pembayaran sebelumnya telah dikembalikan. Periksa kembali sisa tagihan sebelum melanjutkan pembayaran.', 'info');
+    } else if (transaction.status === 'dp' && summary.remaining > 0) {
+        addStatusNotice(container, `Pembayaran sebagian telah diterima. Sisa tagihan yang perlu dibayar adalah ${money(summary.remaining)}.`, 'info');
+    }
+
+    syncPaymentControls(transaction);
+    return 'checkout';
+}
+
+function syncPaymentControls(transaction) {
+    const button = $('#btnKonfirmasiBayar');
+    if (!transaction) return;
+
+    const summary = getPaymentSummary(transaction);
+    const deadlinePassed = isDeadlinePassed(transaction);
+    const terminal = ['batal', 'kedaluwarsa'].includes(transaction.status);
+    const paid = isTransactionPaid(transaction);
+    const cashPending = summary.pending?.metode === 'cash';
+    const snapPending = summary.pending && summary.pending.metode !== 'cash' && summary.pending.snap_token;
+    const selectedMethod = $('.payment-method-btn.active')?.dataset.method || summary.pending?.metode || 'bca';
+    const changingSnapMethod = Boolean(snapPending && selectedMethod !== summary.pending.metode);
+    const changingCashMethod = Boolean(cashPending && selectedMethod !== 'cash');
+    const changingMethod = changingSnapMethod || changingCashMethod;
+    const switchLimit = Math.max(0, Number(transaction.maksimal_pergantian_metode ?? 3));
+    const switchCount = Number(transaction.jumlah_pergantian_metode || 0);
+    const switchLimitReached = Boolean(changingMethod && switchCount >= switchLimit);
+    const busy = paymentActionInProgress || snapPopupActive;
+
+    const switchInfo = $('#paymentMethodSwitchInfo');
+    if (switchInfo) {
+        if (snapPending || cashPending) {
+            const remainingSwitches = Math.max(0, switchLimit - switchCount);
+            switchInfo.textContent = remainingSwitches > 0
+                ? `Pergantian metode digunakan ${switchCount}/${switchLimit} kali. Sisa kesempatan: ${remainingSwitches}. Untuk beralih ke CASH, SIBORA akan membatalkan sesi Snap/VA/QRIS lama dan memverifikasi statusnya terlebih dahulu.`
+                : `Batas ${switchLimit} kali penggantian metode sudah tercapai. Anda masih dapat melanjutkan metode ${paymentMethodLabel(summary.pending.metode)} yang aktif.`;
+        } else {
+            switchInfo.textContent = `Memilih metode tidak langsung menghubungi Midtrans. Penggantian setelah sesi dibuat dibatasi maksimal ${switchLimit} kali per booking.`;
         }
     }
 
+    if (button) {
+        button.disabled = Boolean(paid || terminal || deadlinePassed || (cashPending && !changingCashMethod) || busy || summary.remaining <= 0 || switchLimitReached);
+        if (paid) button.textContent = 'Pembayaran Sudah Lunas';
+        else if (terminal) button.textContent = 'Transaksi Tidak Aktif';
+        else if (deadlinePassed) button.textContent = 'Batas Pembayaran Berakhir';
+        else if (cashPending && !changingCashMethod) button.textContent = 'Menunggu Konfirmasi Petugas';
+        else if (switchLimitReached) button.textContent = 'Batas Ganti Metode Tercapai';
+        else if (busy) button.textContent = snapPopupActive ? 'Popup Pembayaran Aktif…' : 'Menyiapkan Pembayaran…';
+        else if (changingMethod) button.textContent = 'Ganti Metode & Bayar';
+        else if (snapPending) button.textContent = 'Lanjutkan Pembayaran';
+        else if (summary.latest?.status === 'gagal') button.textContent = 'Coba Bayar Lagi';
+        else button.textContent = 'Bayar Sekarang';
+    }
+
+    $$('.payment-method-btn').forEach(methodButton => {
+        // CASH kini boleh dipilih dari sesi online. Backend akan menutup Snap
+        // session/Core API transaction dan memverifikasi status sebelum beralih.
+        const alternativeLockedByLimit = Boolean((snapPending || cashPending) && switchCount >= switchLimit && methodButton.dataset.method !== summary.pending.metode);
+        methodButton.disabled = Boolean(paid || terminal || deadlinePassed || busy || alternativeLockedByLimit);
+    });
+
+    const cancelButton = $('#btnCancelBooking');
+    if (cancelButton) {
+        const canCancel = !terminal && ['menunggu_pembayaran', 'dp', 'lunas'].includes(String(transaction.status));
+        cancelButton.classList.toggle('is-hidden', !canCancel);
+        cancelButton.disabled = Boolean(busy);
+        cancelButton.textContent = summary.paid > 0
+            ? 'Batalkan & Ajukan Refund'
+            : 'Batalkan Booking';
+    }
+}
+
+let paymentTimerInterval = null;
+let activePaymentDeadline = null;
+let activePaymentTimerTarget = NaN;
+let paymentTimerExpiredDeadline = null;
+let paymentExpiryPollInProgress = false;
+let paymentActionInProgress = false;
+let snapPopupActive = false;
+let paymentMethodSelectionDirty = false;
+let pendingPaymentMonitorInterval = null;
+let pendingPaymentMonitorUntil = 0;
+let pendingPaymentMonitorBusy = false;
+let paymentFocusRefreshBound = false;
+let paymentRedirectStarted = false;
+
+function parsePaymentDeadline(value) {
+    if (!value) return NaN;
+    const raw = String(value).trim();
+    // Laravel biasanya mengirim ISO-8601 dengan offset +08:00. Jika suatu
+    // instalasi mengirim datetime tanpa offset, tafsirkan sebagai waktu WITA.
+    const normalized = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)
+        ? `${raw.replace(' ', 'T')}+08:00`
+        : raw;
+    return Date.parse(normalized);
+}
+
+/**
+ * Membaca transaksi sekaligus mengoreksi sisa waktu berdasarkan round-trip API.
+ * Backend mengirim payment_remaining_milliseconds pada waktu server menghitung
+ * respons. Setengah RTT dipakai sebagai estimasi latensi arah balik agar timer
+ * browser tidak memulai beberapa detik lebih lambat dari deadline server/Snap.
+ */
+async function fetchTransactionWithTimerSync(transactionId) {
+    const perf = () => (window.performance && typeof window.performance.now === 'function')
+        ? window.performance.now()
+        : Date.now();
+    const requestStartedAt = perf();
+    const response = await API.transaction(transactionId);
+    const responseReceivedAt = perf();
+    const transaction = response?.data || response;
+    const roundTripMs = Math.max(0, responseReceivedAt - requestStartedAt);
+    const remainingMs = Number(transaction?.payment_remaining_milliseconds);
+
+    if (Number.isFinite(remainingMs)) {
+        transaction.payment_remaining_seconds = Math.max(0, (remainingMs - (roundTripMs / 2)) / 1000);
+    } else if (Number.isFinite(Number(transaction?.payment_remaining_seconds))) {
+        transaction.payment_remaining_seconds = Math.max(
+            0,
+            Number(transaction.payment_remaining_seconds) - (roundTripMs / 2000)
+        );
+    }
+
+    return response;
+}
+
+async function pollForMidtransExpiry(transactionId, deadlineKey) {
+    if (paymentExpiryPollInProgress) return;
+    paymentExpiryPollInProgress = true;
+
+    try {
+        // Browser hanya membaca status lokal SIBORA. Webhook adalah jalur utama
+        // pembaruan status gateway; scheduler backend memeriksa transaksi yang jatuh tempo.
+        const initial = await fetchTransactionWithTimerSync(transactionId);
+        let latest = initial.data || initial;
+        saveTransaction(latest);
+        if (redirectToPaymentResult(latest)) return;
+        fillPaymentPage(latest);
+        renderPaymentState(latest);
+        if (latest.status === 'kedaluwarsa' || latest.status === 'batal' || isTransactionPaid(latest)) return;
+
+        // Beri waktu bagi webhook dan scheduler server untuk memperbarui status lokal.
+        for (let attempt = 0; attempt < 6; attempt++) {
+            await new Promise(resolve => setTimeout(resolve, 5000));
+            if (document.hidden) continue;
+
+            const response = await fetchTransactionWithTimerSync(transactionId);
+            latest = response.data || response;
+            saveTransaction(latest);
+
+            if (redirectToPaymentResult(latest)) return;
+
+            fillPaymentPage(latest);
+            renderPaymentState(latest);
+            if (latest.status === 'kedaluwarsa' || latest.status === 'batal' || isTransactionPaid(latest)) return;
+        }
+
+        addStatusNotice(
+            $('.booking-page-container') || $('main'),
+            'Batas waktu pembayaran sudah tercapai, tetapi server belum memperoleh status akhir. Slot tetap ditahan agar tidak terjadi pemesanan ganda. Pemeriksaan otomatis akan dilanjutkan; jangan melakukan pembayaran ulang sebelum status diperbarui.',
+            'error'
+        );
+    } catch (error) {
+        console.error('Gagal menyinkronkan status expiry Midtrans:', error);
+    } finally {
+        paymentExpiryPollInProgress = false;
+        paymentTimerExpiredDeadline = deadlineKey;
+    }
+}
+
+function startPaymentTimer(deadline, transactionId, serverRemainingSeconds = null) {
+    const timer = $('#paymentTimer');
+    if (!timer) return;
+
+    const normalizedDeadline = deadline ? String(deadline) : '';
+    const hasServerRemaining = serverRemainingSeconds !== null
+        && serverRemainingSeconds !== undefined
+        && Number.isFinite(Number(serverRemainingSeconds));
+    const perfNow = () => (window.performance && typeof window.performance.now === 'function')
+        ? window.performance.now()
+        : Date.now();
+    const nowPerf = perfNow();
+
+    if (normalizedDeadline !== activePaymentDeadline) {
+        if (paymentTimerInterval) clearInterval(paymentTimerInterval);
+        paymentTimerInterval = null;
+        activePaymentDeadline = normalizedDeadline;
+        paymentTimerExpiredDeadline = null;
+        const remaining = hasServerRemaining
+            ? Math.max(0, Number(serverRemainingSeconds))
+            : Math.max(0, (parsePaymentDeadline(normalizedDeadline) - Date.now()) / 1000);
+        activePaymentTimerTarget = nowPerf + remaining * 1000;
+    } else if (hasServerRemaining) {
+        // Resinkronisasi dengan server jika drift lebih dari dua detik.
+        const currentRemaining = Number.isFinite(activePaymentTimerTarget)
+            ? Math.max(0, (activePaymentTimerTarget - nowPerf) / 1000)
+            : null;
+        const serverRemaining = Math.max(0, Number(serverRemainingSeconds));
+        if (currentRemaining === null || Math.abs(currentRemaining - serverRemaining) > 2) {
+            activePaymentTimerTarget = nowPerf + serverRemaining * 1000;
+        }
+    }
+
+    if (paymentTimerExpiredDeadline === normalizedDeadline && normalizedDeadline) {
+        timer.textContent = '00:00:00';
+        return;
+    }
+    if (!Number.isFinite(activePaymentTimerTarget)) {
+        timer.textContent = '--:--:--';
+        return;
+    }
+    if (paymentTimerInterval) return;
+
+    const tick = () => {
+        const remainingSeconds = Math.max(0, Math.ceil((activePaymentTimerTarget - perfNow()) / 1000));
+        const hours = Math.floor(remainingSeconds / 3600);
+        const minutes = Math.floor((remainingSeconds % 3600) / 60);
+        const seconds = remainingSeconds % 60;
+        timer.textContent = [hours, minutes, seconds]
+            .map(value => String(value).padStart(2, '0'))
+            .join(':');
+
+        if (remainingSeconds === 0) {
+            if (paymentTimerInterval) clearInterval(paymentTimerInterval);
+            paymentTimerInterval = null;
+            if (paymentTimerExpiredDeadline !== normalizedDeadline) {
+                paymentTimerExpiredDeadline = normalizedDeadline;
+                syncPaymentControls(readTransaction());
+                addStatusNotice(
+                    $('.booking-page-container') || $('main'),
+                    'Batas waktu pembayaran telah tercapai. SIBORA sedang memastikan status melalui webhook dan pemeriksaan otomatis di server.',
+                    'info'
+                );
+                if (transactionId) pollForMidtransExpiry(transactionId, normalizedDeadline);
+            }
+        }
+    };
+
+    tick();
+    if (activePaymentTimerTarget > perfNow()) paymentTimerInterval = setInterval(tick, 1000);
+}
+function startPendingPaymentMonitor(transactionId) {
+    if (!transactionId || !$('#paymentCheckout') || pendingPaymentMonitorInterval) return;
+    pendingPaymentMonitorUntil = Date.now() + (10 * 60 * 1000);
+
+    const check = async () => {
+        if (pendingPaymentMonitorBusy || document.hidden || Date.now() > pendingPaymentMonitorUntil) {
+            if (Date.now() > pendingPaymentMonitorUntil) stopPendingPaymentMonitor();
+            return;
+        }
+        pendingPaymentMonitorBusy = true;
+        try {
+            await refreshPaymentTransaction(transactionId);
+        } catch (error) {
+            console.warn('Pemeriksaan status pembayaran otomatis gagal:', error);
+        } finally {
+            pendingPaymentMonitorBusy = false;
+        }
+    };
+
+    pendingPaymentMonitorInterval = setInterval(check, 30000);
+
+    if (!paymentFocusRefreshBound) {
+        const refreshWhenVisible = async () => {
+            if (document.hidden || !$('#paymentCheckout') || snapPopupActive || paymentActionInProgress) return;
+            try {
+                await refreshPaymentTransaction(transactionId);
+            } catch (error) {
+                console.warn('Pemeriksaan status saat kembali ke halaman gagal:', error);
+            }
+        };
+        window.addEventListener('focus', refreshWhenVisible);
+        document.addEventListener('visibilitychange', refreshWhenVisible);
+        paymentFocusRefreshBound = true;
+    }
+}
 
 let midtransSnapLoadPromise = null;
 let midtransSnapLoadedClientKey = null;
 
 function loadMidtransSnap(clientKey, isProduction = false) {
     if (!clientKey) {
-        return Promise.reject(
-            new Error('Midtrans Client Key belum tersedia.')
-        );
+        return Promise.reject(new Error('Midtrans Client Key belum tersedia.'));
     }
 
-    if (
-        window.snap?.pay &&
-        midtransSnapLoadedClientKey === clientKey
-    ) {
+    if (window.snap?.pay && midtransSnapLoadedClientKey === clientKey) {
         return Promise.resolve();
     }
 
     if (midtransSnapLoadPromise) {
         if (midtransSnapLoadedClientKey !== clientKey) {
-            return Promise.reject(
-                new Error('Client Key Midtrans berbeda dengan sesi Snap sebelumnya.')
-            );
+            return Promise.reject(new Error('Client Key Midtrans berbeda dengan sesi Snap sebelumnya.'));
         }
-
         return midtransSnapLoadPromise;
     }
 
     midtransSnapLoadedClientKey = clientKey;
-
     midtransSnapLoadPromise = new Promise((resolve, reject) => {
         const script = document.createElement('script');
-
         script.src = isProduction
             ? 'https://app.midtrans.com/snap/snap.js'
             : 'https://app.sandbox.midtrans.com/snap/snap.js';
-
         script.setAttribute('data-client-key', clientKey);
         script.dataset.siboraMidtrans = 'true';
-
-        script.onload = () => {
-            if (window.snap?.pay) {
-                resolve();
-            } else {
-                reject(new Error('Snap.js berhasil dimuat tetapi fungsi pembayaran tidak ditemukan.'));
-            }
-        };
-
-        script.onerror = () => {
-            reject(new Error('Gagal memuat Midtrans Snap.js. Periksa koneksi internet.'));
-        };
-
+        script.onload = () => window.snap?.pay
+            ? resolve()
+            : reject(new Error('Snap.js berhasil dimuat tetapi fungsi pembayaran tidak ditemukan.'));
+        script.onerror = () => reject(new Error('Gagal memuat Midtrans Snap.js. Periksa koneksi internet.'));
         document.head.appendChild(script);
     }).catch(error => {
         midtransSnapLoadPromise = null;
@@ -1062,204 +1446,650 @@ function loadMidtransSnap(clientKey, isProduction = false) {
     return midtransSnapLoadPromise;
 }
 
-
 async function refreshPaymentTransaction(transactionId) {
-    const response = await API.transaction(transactionId);
+    const response = await fetchTransactionWithTimerSync(transactionId);
     const transaction = response.data || response;
-
     saveTransaction(transaction);
-    fillPaymentPage(transaction);
 
+    if (redirectToPaymentResult(transaction)) return transaction;
+
+    fillPaymentPage(transaction);
+    renderPaymentState(transaction);
+    startPaymentTimer(transaction.batas_bayar, transactionId, transaction.payment_remaining_seconds);
+
+    const activePending = getPaymentSummary(transaction).pending;
+    if (activePending && activePending.metode !== 'cash') {
+        startPendingPaymentMonitor(transactionId);
+    }
     return transaction;
 }
 
-function isTransactionPaid(transaction) {
-    return transaction?.status === 'lunas' ||
-        (transaction?.pembayaran || []).some(
-            payment => payment.status === 'berhasil'
-        );
-}
-
-async function waitForPaymentConfirmation(transactionId) {
-    // Berikan kesempatan kepada webhook Midtrans untuk memperbarui database.
-    for (let attempt = 0; attempt < 8; attempt++) {
+async function waitForPaymentConfirmation(transactionId, paymentId) {
+    // Webhook settlement dapat sedikit terlambat; beri waktu verifikasi sampai 30 detik.
+    for (let attempt = 0; attempt < 6; attempt++) {
         const transaction = await refreshPaymentTransaction(transactionId);
-
-        if (isTransactionPaid(transaction)) {
-            return transaction;
-        }
-
-        await new Promise(resolve => setTimeout(resolve, 1500));
+        const summary = getPaymentSummary(transaction);
+        const payment = summary.payments.find(item => String(item.pembayaran_id) === String(paymentId));
+        if (isTransactionPaid(transaction) || payment?.status === 'berhasil') return transaction;
+        await new Promise(resolve => setTimeout(resolve, 5000));
     }
-
     return refreshPaymentTransaction(transactionId);
 }
 
-    
 async function processPayment() {
+    if (paymentActionInProgress || snapPopupActive) return;
+
+    // Simpan pilihan pelanggan sebelum API.transaction memuat ulang ringkasan.
+    // Tanpa ini, metode pending lama (misalnya BNI) akan menimpa pilihan QRIS.
+    const userSelectedMethod = $('.payment-method-btn.active')?.dataset.method || 'bca';
+
     if (!isCustomerAccount()) {
         denyBookingForNonCustomer();
         return;
     }
 
     const transactionId = sessionStorage.getItem(KEYS.transactionId);
-    let transaction = readTransaction();
-
-    if (!transactionId || !transaction) {
-        return window.alert('Transaksi tidak ditemukan. Buat booking terlebih dahulu.');
+    if (!transactionId) {
+        window.alert('Transaksi tidak ditemukan. Buat booking terlebih dahulu.');
+        return;
     }
 
-    if (isTransactionPaid(transaction)) {
-        return window.alert('Transaksi ini sudah lunas.');
-    }
-
-    const button = $('#btnKonfirmasiBayar');
-
-    if (button) {
-        button.disabled = true;
-        button.textContent = 'Menyiapkan pembayaran...';
-    }
+    paymentActionInProgress = true;
+    syncPaymentControls(readTransaction());
 
     try {
-        // Ambil metode pembayaran yang sedang dipilih.
-        const selectedMethod =
-            $('.payment-method-btn.active')?.dataset.method || 'bca';
+        // Selalu baca status terbaru agar tidak membuat pembayaran untuk transaksi yang sudah berubah.
+        const currentResponse = await fetchTransactionWithTimerSync(transactionId);
+        let transaction = currentResponse.data || currentResponse;
+        saveTransaction(transaction);
+        fillPaymentPage(transaction, true);
+        renderPaymentState(transaction);
+        startPaymentTimer(transaction.batas_bayar, transactionId, transaction.payment_remaining_seconds);
 
-        // Backend membuat atau mengembalikan sesi pembayaran.
-        const created = await API.createPayment(
-            transactionId,
-            { metode: selectedMethod }
-        );
-
-        const gateway = created.payment_gateway || {};
-
-        // CASH tidak melalui Midtrans.
-        if (gateway.provider === 'manual') {
-            addStatusNotice(
-                $('.booking-page-container') || $('main'),
-                'Permintaan pembayaran tunai berhasil dicatat. Silakan lakukan pembayaran kepada pengelola di lokasi untuk konfirmasi.',
-                'info'
-            );
-
-            if (created.data) {
-                transaction.pembayaran = [
-                    ...(transaction.pembayaran || []).filter(
-                        item => item.pembayaran_id !== created.data.pembayaran_id
-                    ),
-                    created.data
-                ];
-
-                saveTransaction(transaction);
-            }
-
+        if (isTransactionPaid(transaction) || ['batal', 'kedaluwarsa'].includes(transaction.status)) {
             return;
         }
+        if (isDeadlinePassed(transaction)) {
+            addStatusNotice($('.booking-page-container') || $('main'), 'Batas waktu pembayaran telah berakhir. Transaksi sedang menunggu pembaruan status dari server.', 'error');
+            return;
+        }
+
+        const selectedMethod = userSelectedMethod;
+        const activePayment = getPaymentSummary(transaction).pending;
+        const switchingOnlineToCash = Boolean(
+            activePayment
+            && ['bca', 'bni', 'qris'].includes(String(activePayment.metode || '').toLowerCase())
+            && selectedMethod === 'cash'
+        );
+
+        if (switchingOnlineToCash) {
+            const accepted = window.confirm(
+                `Ganti ${paymentMethodLabel(activePayment.metode)} ke CASH?\n\n` +
+                'SIBORA akan membatalkan sesi Snap/Virtual Account/QRIS lama dan memeriksa statusnya ke Midtrans. ' +
+                'CASH hanya aktif setelah transaksi online lama dipastikan tidak dapat dibayar. Batas waktu booking tidak diulang.'
+            );
+            if (!accepted) {
+                $$('.payment-method-btn').forEach(button => {
+                    button.classList.toggle('active', button.dataset.method === activePayment.metode);
+                });
+                syncPaymentControls(transaction);
+                return;
+            }
+        }
+
+        const created = await API.createPayment(transactionId, { metode: selectedMethod });
+        paymentMethodSelectionDirty = false;
+        const gateway = created.payment_gateway || {};
+
+        if (gateway.provider === 'manual') {
+            await refreshPaymentTransaction(transactionId);
+            addStatusNotice(
+                $('.booking-page-container') || $('main'),
+                'Permintaan pembayaran CASH berhasil dicatat. Silakan serahkan pembayaran kepada petugas/pengelola. Status akan berubah setelah petugas mengonfirmasi pembayaran.',
+                'info'
+            );
+            return;
+        }
+
+        // Ambil deadline terbaru setelah backend membuat/menggunakan sesi Snap.
+        // PaymentController membuat expiry Snap tidak melewati batas_bayar yang sudah tersimpan.
+        const latestResponse = await fetchTransactionWithTimerSync(transactionId);
+        transaction = latestResponse.data || latestResponse;
+        saveTransaction(transaction);
+        if (redirectToPaymentResult(transaction)) return;
+        fillPaymentPage(transaction);
+        renderPaymentState(transaction);
+        startPaymentTimer(transaction.batas_bayar, transactionId, transaction.payment_remaining_seconds);
 
         const snapToken = gateway.snap_token;
         const clientKey = gateway.client_key;
         const isProduction = gateway.mode === 'production';
-
         if (!snapToken || !clientKey) {
-            throw new Error(
-                'Snap Token atau Client Key tidak diterima dari backend.'
-            );
+            throw new Error('Snap Token atau Client Key tidak diterima dari backend.');
         }
 
-        // Muat Snap.js sesuai lingkungan Midtrans.
         await loadMidtransSnap(clientKey, isProduction);
+        if (!window.snap?.pay) throw new Error('Midtrans Snap belum siap digunakan.');
 
-        if (button) {
-            button.textContent = 'Menunggu pembayaran...';
-        }
+        const paymentId = created.data?.pembayaran_id;
+        snapPopupActive = true;
+        let callbackHandled = false;
 
-        // Tampilkan popup Midtrans.
-        window.snap.pay(snapToken, {
-            language: 'id',
+        const finishSnapFlow = async (outcome, result = null) => {
+            if (callbackHandled) return;
+            callbackHandled = true;
+            snapPopupActive = false;
 
-            onSuccess: async function(result) {
-                addStatusNotice(
-                    $('.booking-page-container') || $('main'),
-                    'Pembayaran diterima oleh Midtrans. Sistem sedang memverifikasi status pembayaran.',
-                    'info'
-                );
+            try {
+                if (outcome === 'success') {
+    // Tutup popup Midtrans segera setelah callback sukses diterima.
+    // callbackHandled sudah true sehingga onClose tidak diproses ulang.
+    try {
+        window.snap?.hide();
+    } catch (error) {
+        console.warn('Gagal menutup popup Snap:', error);
+    }
 
-                try {
-                    const latest = await waitForPaymentConfirmation(transactionId);
+    snapPopupActive = false;
 
-                    if (isTransactionPaid(latest)) {
-                        const modal = $('#modalPembayaranBerhasil');
+    // Hentikan timer dan monitor halaman pembayaran.
+    stopPendingPaymentMonitor();
 
-                        if (modal) {
-                            modal.classList.add('active');
-                        }
+    if (paymentTimerInterval) {
+        clearInterval(paymentTimerInterval);
+        paymentTimerInterval = null;
+    }
 
-                        fillPaymentPage(latest);
-                    } else {
+    // Arahkan pelanggan langsung ke halaman hasil.
+    // Status lunas tetap harus diverifikasi dari backend.
+    const target = new URL(
+        'pembayaran-hasil.html',
+        window.location.href
+    );
+
+    target.searchParams.set('transaksi_id', String(transactionId));
+    target.searchParams.set('snap_success', '1');
+
+    paymentRedirectStarted = true;
+    window.location.replace(target.href);
+    return;
+} else {
+                    const latest = await refreshPaymentTransaction(transactionId);
+                    if (outcome === 'pending') {
+                        startPendingPaymentMonitor(transactionId);
                         addStatusNotice(
                             $('.booking-page-container') || $('main'),
-                            'Pembayaran telah diterima pada Snap, tetapi konfirmasi server masih diproses. Silakan periksa kembali halaman riwayat pembayaran.',
+                            'Pembayaran masih menunggu penyelesaian. Ikuti instruksi dari Midtrans. Status final akan mengikuti notifikasi server.',
+                            'info'
+                        );
+                    } else if (outcome === 'error') {
+                        addStatusNotice(
+                            $('.booking-page-container') || $('main'),
+                            result?.status_message || (getPaymentSummary(latest).latest?.status === 'gagal'
+                                ? 'Pembayaran gagal atau ditolak. Anda dapat mencoba kembali selama batas waktu masih berlaku.'
+                                : 'Snap mengalami kendala. Status pembayaran sudah diperiksa kembali dari server.'),
+                            'error'
+                        );
+                    } else {
+                        startPendingPaymentMonitor(transactionId);
+                        addStatusNotice(
+                            $('.booking-page-container') || $('main'),
+                            'Popup pembayaran ditutup. Ini tidak otomatis berarti pembayaran gagal; status tetap mengikuti konfirmasi Midtrans. SIBORA akan memeriksa status secara berkala.',
                             'info'
                         );
                     }
-                } catch (error) {
-                    showError(error);
                 }
-            },
-
-            onPending: async function(result) {
-                try {
-                    transaction = await refreshPaymentTransaction(transactionId);
-                } catch (error) {
-                    console.error('Gagal memperbarui transaksi:', error);
-                }
-
-                addStatusNotice(
-                    $('.booking-page-container') || $('main'),
-                    'Pembayaran masih menunggu penyelesaian. Ikuti instruksi pembayaran yang ditampilkan Midtrans.',
-                    'info'
-                );
-            },
-
-            onError: async function(result) {
-                try {
-                    transaction = await refreshPaymentTransaction(transactionId);
-                } catch (error) {
-                    console.error('Gagal memperbarui status transaksi:', error);
-                }
-
-                const message = result?.status_message ||
-                    'Pembayaran gagal diproses. Silakan coba kembali.';
-
-                addStatusNotice(
-                    $('.booking-page-container') || $('main'),
-                    message,
-                    'error'
-                );
-            },
-
-            onClose: function() {
-                addStatusNotice(
-                    $('.booking-page-container') || $('main'),
-                    'Popup pembayaran ditutup sebelum proses selesai. Status pembayaran tetap menunggu sampai ada konfirmasi dari Midtrans.',
-                    'info'
-                );
+            } catch (error) {
+                showError(error);
+            } finally {
+                paymentActionInProgress = false;
+                syncPaymentControls(readTransaction());
             }
+        };
+
+        window.snap.pay(snapToken, {
+            language: 'id',
+            onSuccess: result => finishSnapFlow('success', result),
+            onPending: result => finishSnapFlow('pending', result),
+            onError: result => finishSnapFlow('error', result),
+            onClose: () => finishSnapFlow('close'),
         });
-
     } catch (error) {
-        showError(error);
+        snapPopupActive = false;
+        paymentActionInProgress = false;
+
+        // Request penggantian metode dapat menemukan bahwa percobaan lama ternyata
+        // sudah settlement. Muat ulang status lokal terlebih dahulu agar redirect
+        // otomatis tetap terjadi bila pembayaran telah lunas.
+        try {
+            await refreshPaymentTransaction(transactionId);
+        } catch (refreshError) {
+            console.warn('Pembaruan status setelah proses pembayaran gagal:', refreshError);
+        }
+
+        if (!paymentRedirectStarted) showError(error);
+        syncPaymentControls(readTransaction());
     } finally {
-        if (button) {
-            button.disabled = false;
-
-            const latest = readTransaction();
-
-            button.textContent = isTransactionPaid(latest)
-                ? 'Pembayaran Sudah Lunas'
-                : 'Bayar dengan Midtrans';
+        // snap.pay() non-Promise: jangan aktifkan tombol kembali selama popup masih terbuka.
+        if (!snapPopupActive && paymentActionInProgress) {
+            paymentActionInProgress = false;
+            syncPaymentControls(readTransaction());
         }
     }
 }
+
+async function cancelPaymentPageBooking() {
+    if (paymentActionInProgress || snapPopupActive) return;
+    if (!isCustomerAccount()) {
+        denyBookingForNonCustomer();
+        return;
+    }
+
+    const transactionId = new URLSearchParams(window.location.search).get('transaksi_id')
+        || sessionStorage.getItem(KEYS.transactionId)
+        || readTransaction()?.transaksi_id;
+    if (!transactionId) {
+        window.alert('Transaksi tidak ditemukan. Muat ulang halaman atau buka booking dari riwayat.');
+        return;
+    }
+
+    const button = $('#btnCancelBooking');
+    try {
+        const response = await fetchTransactionWithTimerSync(transactionId);
+        const transaction = response.data || response;
+        saveTransaction(transaction);
+        if (['batal', 'kedaluwarsa'].includes(transaction.status)) {
+            window.alert('Booking ini sudah tidak aktif.');
+            redirectToPaymentResult(transaction);
+            return;
+        }
+
+        const summary = getPaymentSummary(transaction);
+        const hasPaid = Number(summary.paid || 0) > 0;
+        const confirmation = hasPaid
+            ? `Pembayaran sebesar ${money(summary.paid)} sudah diterima. Booking akan dibatalkan dan permohonan refund dicatat untuk diproses admin/pengelola. Lanjutkan?`
+            : 'Booking akan dibatalkan. Jika Virtual Account atau QRIS sudah terbit, SIBORA akan meminta Midtrans menutup transaksi terlebih dahulu. Lanjutkan?';
+        if (!window.confirm(confirmation)) return;
+
+        const reason = window.prompt('Masukkan alasan pembatalan (minimal 5 karakter):', 'Ada perubahan jadwal');
+        if (reason === null) return;
+        if (reason.trim().length < 5) {
+            window.alert('Alasan pembatalan minimal 5 karakter.');
+            return;
+        }
+
+        paymentActionInProgress = true;
+        if (button) {
+            button.disabled = true;
+            button.textContent = 'Memproses pembatalan…';
+        }
+        addStatusNotice(
+            $('.booking-page-container') || $('main'),
+            'SIBORA sedang memastikan status pembayaran dan menutup instruksi pembayaran yang masih aktif.',
+            'info'
+        );
+
+        const result = await API.cancelTransaction(transactionId, reason.trim());
+        stopPendingPaymentMonitor();
+        if (paymentTimerInterval) clearInterval(paymentTimerInterval);
+        paymentTimerInterval = null;
+
+        const latestResponse = await fetchTransactionWithTimerSync(transactionId);
+        const latest = latestResponse.data || latestResponse;
+        saveTransaction(latest);
+        if (latest.status === 'batal') {
+            window.alert(result.message || 'Booking berhasil dibatalkan.');
+            const target = new URL('pembayaran-hasil.html', window.location.href);
+            target.searchParams.set('transaksi_id', String(transactionId));
+            window.location.replace(target.href);
+            return;
+        }
+
+        throw new Error('Permintaan pembatalan diterima, tetapi status booking belum berubah. Muat ulang halaman untuk memeriksa status terbaru.');
+    } catch (error) {
+        showError(error);
+    } finally {
+        paymentActionInProgress = false;
+        if (button && document.contains(button)) {
+            button.disabled = false;
+            syncPaymentControls(readTransaction());
+        }
+    }
+}
+
+async function initPaymentPage() {
+    if (!$('#btnKonfirmasiBayar')) return;
+    if (isLoggedInNonCustomer()) {
+        denyBookingForNonCustomer();
+        window.location.replace(dashboardPathForRole(currentUser()));
+        return;
+    }
+
+    const queryTransactionId = new URLSearchParams(window.location.search).get('transaksi_id');
+    const transactionId = queryTransactionId || sessionStorage.getItem(KEYS.transactionId) || readTransaction()?.transaksi_id;
+    const button = $('#btnKonfirmasiBayar');
+    if (!transactionId) {
+        addStatusNotice($('.booking-page-container') || $('main'), 'Tidak ada transaksi aktif. Silakan buat booking terlebih dahulu.', 'error');
+        if (button) button.disabled = true;
+        return;
+    }
+
+    if (button) {
+        button.disabled = true;
+        button.textContent = 'Memuat transaksi…';
+    }
+
+    try {
+        const response = await fetchTransactionWithTimerSync(transactionId);
+        const transaction = response.data || response;
+        saveTransaction(transaction);
+        if (redirectToPaymentResult(transaction)) return;
+        applyPaymentReturnLink(transaction);
+        fillPaymentPage(transaction);
+        renderPaymentState(transaction);
+        startPaymentTimer(transaction.batas_bayar, transactionId, transaction.payment_remaining_seconds);
+        const activePending = getPaymentSummary(transaction).pending;
+        if (activePending && activePending.metode !== 'cash') {
+            startPendingPaymentMonitor(transactionId);
+        }
+    } catch (error) {
+        addStatusNotice(
+            $('.booking-page-container') || $('main'),
+            `Data pembayaran tidak dapat diperbarui dari server: ${error.message}. Muat ulang halaman atau coba lagi.`,
+            'error'
+        );
+        if (button) {
+            button.disabled = true;
+            button.textContent = 'Status belum tersedia';
+        }
+    }
+}
+
+function renderPaymentResultPending(transaction, panel) {
+    const summary = getPaymentSummary(transaction);
+    const isPartial = summary.paid > 0 && summary.remaining > 0;
+    const title = isPartial ? 'Pembayaran Sebagian Diterima' : 'Pembayaran Belum Terverifikasi';
+    const message = isPartial
+        ? `Sebagian pembayaran telah diterima. Sisa tagihan ${money(summary.remaining)} masih harus diselesaikan.`
+        : 'Halaman hasil pembayaran hanya menampilkan status yang telah dikonfirmasi backend. Belum ada konfirmasi final bahwa transaksi ini sudah lunas.';
+
+    panel.innerHTML = `
+      <article class="payment-result-card">
+        <header class="payment-result-header is-pending">
+          <span class="payment-result-icon" aria-hidden="true">…</span>
+          <div>
+            <span class="payment-result-eyebrow">SIBORA · STATUS TRANSAKSI</span>
+            <h1>${esc(title)}</h1>
+            <p>${esc(message)}</p>
+          </div>
+        </header>
+        <div class="payment-result-body">
+          <div class="payment-result-total">
+            <span>Total telah dibayar</span>
+            <strong>${money(summary.paid)}</strong>
+          </div>
+          <div class="payment-result-code">
+            <div><span>KODE BOOKING</span><strong id="kodeBookingText">${esc(transaction.kode_booking || '-')}</strong></div>
+            <button type="button" class="btn-copy-code" onclick="copyKodeBooking()">Salin kode</button>
+          </div>
+          <div class="payment-result-actions">
+            <a class="mvp-btn mvp-btn-secondary" href="pembayaran.html?transaksi_id=${encodeURIComponent(transaction.transaksi_id)}">Kembali ke pembayaran</a>
+            <a class="mvp-btn mvp-btn-secondary" href="riwayat.html">Lihat riwayat pemesanan</a>
+          </div>
+        </div>
+      </article>`;
+    panel.classList.remove('is-hidden');
+    panel.setAttribute('aria-busy', 'false');
+}
+
+let paymentResultMonitorInterval = null;
+let paymentResultMonitorCount = 0;
+
+function startPaymentResultMonitor(transactionId) {
+    if (paymentResultMonitorInterval || !transactionId) return;
+    paymentResultMonitorCount = 0;
+    paymentResultMonitorInterval = setInterval(async () => {
+        if (document.hidden) return;
+        paymentResultMonitorCount++;
+        try {
+            const response = await fetchTransactionWithTimerSync(transactionId);
+            const transaction = response.data || response;
+            saveTransaction(transaction);
+
+            if (isTransactionPaid(transaction)) {
+                clearInterval(paymentResultMonitorInterval);
+                paymentResultMonitorInterval = null;
+                renderPaymentResult(transaction, 'success');
+                return;
+            }
+            if (transaction.status === 'batal' || transaction.status === 'kedaluwarsa') {
+                clearInterval(paymentResultMonitorInterval);
+                paymentResultMonitorInterval = null;
+                renderPaymentResult(transaction, transaction.status === 'batal' ? 'cancelled' : 'expired');
+                return;
+            }
+            renderPaymentResultPending(transaction, $('#paymentResultPanel'));
+        } catch (error) {
+            console.warn('Pembaruan status lokal belum berhasil:', error);
+        }
+
+        if (paymentResultMonitorCount >= 20) {
+            clearInterval(paymentResultMonitorInterval);
+            paymentResultMonitorInterval = null;
+        }
+    }, 30000);
+}
+
+async function verifySnapSuccessOnResultPage(transactionId, panel) {
+    panel.innerHTML = `
+        <div class="payment-result-loading" role="status">
+            Pembayaran berhasil diterima Midtrans.
+            <br>
+            Sedang memverifikasi pembayaran...
+        </div>
+    `;
+
+    panel.classList.remove('is-hidden');
+    panel.setAttribute('aria-busy', 'true');
+
+    // Maksimal 20 percobaan, setiap 1,5 detik.
+    // Total waktu tunggu maksimal sekitar 30 detik.
+    for (let attempt = 0; attempt < 20; attempt++) {
+        try {
+            const response = await fetchTransactionWithTimerSync(transactionId);
+            const transaction = response.data || response;
+
+            saveTransaction(transaction);
+
+            if (isTransactionPaid(transaction)) {
+                renderPaymentResult(transaction, 'success');
+                return;
+            }
+
+            if (transaction.status === 'batal') {
+                renderPaymentResult(transaction, 'cancelled');
+                return;
+            }
+
+            if (transaction.status === 'kedaluwarsa') {
+                renderPaymentResult(transaction, 'expired');
+                return;
+            }
+        } catch (error) {
+            console.warn(
+                'Menunggu konfirmasi webhook pembayaran:',
+                error
+            );
+        }
+
+        await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+
+    // Jika webhook belum diterima setelah 30 detik,
+    // tampilkan status sebenarnya dari backend.
+    try {
+        const response = await fetchTransactionWithTimerSync(transactionId);
+        const transaction = response.data || response;
+
+        saveTransaction(transaction);
+
+        if (isTransactionPaid(transaction)) {
+            renderPaymentResult(transaction, 'success');
+            return;
+        }
+
+        renderPaymentResultPending(transaction, panel);
+        startPaymentResultMonitor(transactionId);
+    } catch (error) {
+        panel.innerHTML = `
+            <div class="payment-result-card payment-result-error">
+                <h1>Verifikasi pembayaran tertunda</h1>
+                <p>
+                    Pembayaran telah diterima oleh Midtrans,
+                    tetapi SIBORA belum menerima konfirmasi final.
+                    Silakan periksa kembali riwayat pemesanan.
+                </p>
+                <a class="mvp-btn mvp-btn-secondary" href="riwayat.html">
+                    Lihat riwayat pemesanan
+                </a>
+            </div>
+        `;
+
+        panel.classList.remove('is-hidden');
+        panel.setAttribute('aria-busy', 'false');
+    }
+}
+
+async function initPaymentResultPage() {
+    const panel = $('#paymentResultPanel');
+    if (!panel) return;
+
+    const params = new URLSearchParams(window.location.search);
+    const transactionId = params.get('transaksi_id');
+    const snapSuccess = params.get('snap_success') === '1';
+
+    if (!transactionId) {
+        panel.innerHTML = `
+            <div class="payment-result-card payment-result-error">
+                <h1>Transaksi tidak ditemukan</h1>
+                <p>
+                    Buka halaman ini dari proses pembayaran
+                    atau riwayat pemesanan.
+                </p>
+                <a class="mvp-btn mvp-btn-secondary" href="riwayat.html">
+                    Kembali ke riwayat
+                </a>
+            </div>
+        `;
+
+        panel.classList.remove('is-hidden');
+        panel.setAttribute('aria-busy', 'false');
+        return;
+    }
+
+    panel.innerHTML = `
+        <div class="payment-result-loading" role="status">
+            Memverifikasi status pembayaran...
+        </div>
+    `;
+
+    panel.classList.remove('is-hidden');
+    panel.setAttribute('aria-busy', 'true');
+
+    try {
+        const response = await fetchTransactionWithTimerSync(transactionId);
+        const transaction = response.data || response;
+
+        saveTransaction(transaction);
+
+        if (isTransactionPaid(transaction)) {
+            renderPaymentResult(transaction, 'success');
+            return;
+        }
+
+        if (transaction.status === 'batal') {
+            renderPaymentResult(transaction, 'cancelled');
+            return;
+        }
+
+        if (transaction.status === 'kedaluwarsa') {
+            renderPaymentResult(transaction, 'expired');
+            return;
+        }
+
+        // Jika datang dari callback sukses Snap,
+        // lakukan verifikasi lebih cepat karena webhook mungkin terlambat.
+        if (snapSuccess) {
+            await verifySnapSuccessOnResultPage(transactionId, panel);
+            return;
+        }
+
+        renderPaymentResultPending(transaction, panel);
+        startPaymentResultMonitor(transactionId);
+
+    } catch (error) {
+        panel.innerHTML = `
+            <div class="payment-result-card payment-result-error">
+                <h1>Status pembayaran belum dapat diperiksa</h1>
+                <p>
+                    ${esc(error.message || 'Terjadi kesalahan saat menghubungi server.')}
+                </p>
+                <a class="mvp-btn mvp-btn-secondary" href="riwayat.html">
+                    Kembali ke riwayat
+                </a>
+            </div>
+        `;
+
+        panel.classList.remove('is-hidden');
+        panel.setAttribute('aria-busy', 'false');
+    }
+}
+
+    function printReceipt(transaction, title = 'Bukti Pembayaran SIBORA', targetWindow = null) {
+        if (!transaction) return;
+        const summary = getPaymentSummary(transaction);
+        if (!summary.successfulPayments.length) {
+            window.alert('Bukti pembayaran hanya tersedia setelah pembayaran berhasil diverifikasi.');
+            return;
+        }
+
+        const booking = transaction.booking_lapangan;
+        const rentals = transaction.sewa_peralatan || [];
+        const item = booking?.lapangan?.nama || rentals.map(row => row.peralatan?.nama).filter(Boolean).join(', ') || 'Sewa Peralatan';
+        const date = booking?.tanggal || rentals[0]?.tanggal_sewa;
+        const start = booking?.jam_mulai || rentals[0]?.waktu_mulai;
+        const end = booking?.jam_selesai || rentals[0]?.waktu_selesai;
+        const methods = [...new Set(summary.successfulPayments.map(payment => paymentMethodLabel(payment.metode)))].join(', ');
+        const references = summary.successfulPayments.map(payment => payment.ref_gateway).filter(Boolean).join(', ') || '-';
+        const paidAt = summary.successfulPayments.map(payment => payment.waktu_bayar ? dateTimeText(payment.waktu_bayar) : '').filter(Boolean).join(', ') || '-';
+        const status = transaction.status === 'lunas' ? 'LUNAS' : 'DIBAYAR SEBAGIAN';
+        const rows = [
+            ['Kode booking', transaction.kode_booking || '-'],
+            ['Nama penyewa', transaction.nama_penyewa || '-'],
+            ['Fasilitas / peralatan', item],
+            ['Tanggal penggunaan', dateText(date)],
+            ['Waktu penggunaan', start ? `${timePretty(start)} – ${timePretty(end)}` : '-'],
+            ['Metode pembayaran', methods],
+            ['Referensi pembayaran', references],
+            ['Subtotal', money(transaction.subtotal)],
+            ['Biaya administrasi', money(transaction.biaya_admin)],
+            ['Total tagihan', money(summary.total)],
+            ['Total dibayar', money(summary.paid)],
+            ['Sisa tagihan', money(summary.remaining)],
+            ['Status transaksi', status],
+            ['Waktu pembayaran', paidAt],
+        ];
+        const bodyRows = rows.map(([label, value]) => `<div class="row"><span>${esc(label)}</span><strong>${esc(value)}</strong></div>`).join('');
+        const html = `<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title><style>body{font-family:Arial,sans-serif;background:#f4f6f4;padding:24px;color:#18251f}.receipt{max-width:560px;margin:auto;background:#fff;border:1px solid #dfe7e1;border-radius:16px;padding:28px}h1{font-size:24px;margin:0 0 4px;color:#184e37}.sub{margin:4px 0 20px;color:#66736d;font-size:13px}.total{background:#eef7f1;border-radius:12px;padding:16px;margin-bottom:18px}.total span{display:block;color:#52695d;font-size:12px}.total strong{display:block;font-size:24px;color:#184e37;margin-top:4px}.row{display:flex;justify-content:space-between;gap:18px;padding:10px 0;border-bottom:1px dashed #d9e2dc;font-size:14px}.row strong{text-align:right;max-width:60%;overflow-wrap:anywhere}.foot{margin-top:22px;text-align:center;color:#66736d;font-size:12px}@media print{body{padding:0;background:#fff}.receipt{border:0;max-width:none}}</style></head><body><main class="receipt"><h1>SIBORA</h1><p class="sub">${esc(title)} · Waktu lokal Asia/Makassar (WITA)</p><div class="total"><span>Total pembayaran diterima</span><strong>${money(summary.paid)}</strong></div>${bodyRows}<p class="foot">Terima kasih telah menggunakan SIBORA.</p></main><script>window.addEventListener('load',()=>window.print());</script></body></html>`;
+        const win = targetWindow || window.open('', '_blank', 'width=620,height=820');
+        if (!win) {
+            window.alert('Popup diblokir browser. Izinkan popup agar bukti pembayaran dapat dicetak atau disimpan sebagai PDF.');
+            return;
+        }
+        win.document.open();
+        win.document.write(html);
+        win.document.close();
+    }
 
     async function loadHistory() {
         const list = $('.history-items-list');
@@ -1686,6 +2516,14 @@ async function processPayment() {
             event.preventDefault();
             event.stopImmediatePropagation();
             $$('.payment-method-btn').forEach((item) => item.classList.toggle('active', item === methodButton));
+            paymentMethodSelectionDirty = true;
+            syncPaymentControls(readTransaction());
+            return;
+        }
+        if (target.closest('#btnCancelBooking')) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            cancelPaymentPageBooking();
             return;
         }
         if (target.closest('#btnKonfirmasiBayar')) {
@@ -1881,6 +2719,8 @@ async function processPayment() {
             await initBookingPage();
         if (page === 'pembayaran.html')
             await initPaymentPage();
+        if (page === 'pembayaran-hasil.html')
+            await initPaymentResultPage();
         if (page === 'riwayat.html')
             await loadHistory();
         if (page === 'dashboard.html')

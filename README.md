@@ -43,7 +43,7 @@ Aplikasi dirancang dengan **Role-Based Access Control (RBAC)** yang membagi wewe
 - Registrasi akun baru dan autentikasi aman dengan bearer token.
 - Booking lapangan olahraga dengan penentuan tanggal, jam mulai, dan durasi tanding.
 - Sewa multi-peralatan olahraga dalam satu kesatuan transaksi reservasi.
-- Simulasi pembayaran multi-channel (*mock payment*: BCA, BNI, QRIS, Transfer Bank, Cash).
+- Pembayaran online melalui Midtrans Snap (BCA Virtual Account, BNI Virtual Account, QRIS) dan pembayaran CASH yang memerlukan konfirmasi petugas/pengelola.
 - Melihat riwayat transaksi lengkap dengan status pembayaran dan batas waktu transfer.
 - Cetak struk reservasi digital / invoice resmi langsung dari browser.
 - Kelola profil personal dan daftar lapangan favorit untuk pemesanan cepat.
@@ -238,7 +238,7 @@ Untuk pemahaman teknis mendalam dan kelanjutan proyek, silakan telusuri berkas p
 ## 🗺️ Rencana Pengembangan (Roadmap)
 
 Tahapan perluasan yang siap diimplementasikan untuk kebutuhan komersial skala besar:
-- [ ] **Fase 1:** Integrasi Payment Gateway resmi (Midtrans Snap / Xendit API & webhook signature validation).
+- [ ] **Fase 1:** Integrasi Midtrans Snap Sandbox tersedia; pengujian menyeluruh dan kesiapan Production masih perlu dituntaskan.
 - [ ] **Fase 2:** *Concurrency Locking* (`lockForUpdate`) dan slot ketersediaan real-time via WebSockets (Laravel Reverb / Pusher).
 - [ ] **Fase 3:** Pengiriman tiket/struk PDF otomatis via Email dan pengingat jadwal via WhatsApp Gateway (Fonnte/Twilio).
 - [ ] **Fase 4:** PWA (Progressive Web App) dengan offline caching atau transisi ke aplikasi Mobile (Flutter / React Native).
