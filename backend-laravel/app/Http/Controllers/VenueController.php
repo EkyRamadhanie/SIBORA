@@ -80,6 +80,7 @@ class VenueController extends Controller
                 'slots' => $slots,
                 'pemesanan' => $bookings->map(fn ($booking) => ['jam_mulai' => substr($booking->jam_mulai, 0, 5), 'jam_selesai' => substr($booking->jam_selesai, 0, 5), 'durasi_jam' => $booking->durasi_jam]),
             ],
-        ]);
+        ])->header('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0')
+          ->header('Pragma', 'no-cache');
     }
 }
