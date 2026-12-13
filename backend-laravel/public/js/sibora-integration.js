@@ -994,56 +994,273 @@
         const confirmButton = $('#btnKonfirmasiBayar');
         if (confirmButton) {
             confirmButton.disabled = isPaid;
-            confirmButton.textContent = isPaid ? 'Pembayaran Sudah Lunas' : 'Konfirmasi Pembayaran (Demo Lokal)';
+            confirmButton.textContent = isPaid
+    ? 'Pembayaran Sudah Lunas'
+    : 'Bayar dengan Midtrans';
         }
     }
-    async function processPayment() {
-        if (!isCustomerAccount()) {
-            denyBookingForNonCustomer();
+
+
+let midtransSnapLoadPromise = null;
+let midtransSnapLoadedClientKey = null;
+
+function loadMidtransSnap(clientKey, isProduction = false) {
+    if (!clientKey) {
+        return Promise.reject(
+            new Error('Midtrans Client Key belum tersedia.')
+        );
+    }
+
+    if (
+        window.snap?.pay &&
+        midtransSnapLoadedClientKey === clientKey
+    ) {
+        return Promise.resolve();
+    }
+
+    if (midtransSnapLoadPromise) {
+        if (midtransSnapLoadedClientKey !== clientKey) {
+            return Promise.reject(
+                new Error('Client Key Midtrans berbeda dengan sesi Snap sebelumnya.')
+            );
+        }
+
+        return midtransSnapLoadPromise;
+    }
+
+    midtransSnapLoadedClientKey = clientKey;
+
+    midtransSnapLoadPromise = new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+
+        script.src = isProduction
+            ? 'https://app.midtrans.com/snap/snap.js'
+            : 'https://app.sandbox.midtrans.com/snap/snap.js';
+
+        script.setAttribute('data-client-key', clientKey);
+        script.dataset.siboraMidtrans = 'true';
+
+        script.onload = () => {
+            if (window.snap?.pay) {
+                resolve();
+            } else {
+                reject(new Error('Snap.js berhasil dimuat tetapi fungsi pembayaran tidak ditemukan.'));
+            }
+        };
+
+        script.onerror = () => {
+            reject(new Error('Gagal memuat Midtrans Snap.js. Periksa koneksi internet.'));
+        };
+
+        document.head.appendChild(script);
+    }).catch(error => {
+        midtransSnapLoadPromise = null;
+        midtransSnapLoadedClientKey = null;
+        throw error;
+    });
+
+    return midtransSnapLoadPromise;
+}
+
+
+async function refreshPaymentTransaction(transactionId) {
+    const response = await API.transaction(transactionId);
+    const transaction = response.data || response;
+
+    saveTransaction(transaction);
+    fillPaymentPage(transaction);
+
+    return transaction;
+}
+
+function isTransactionPaid(transaction) {
+    return transaction?.status === 'lunas' ||
+        (transaction?.pembayaran || []).some(
+            payment => payment.status === 'berhasil'
+        );
+}
+
+async function waitForPaymentConfirmation(transactionId) {
+    // Berikan kesempatan kepada webhook Midtrans untuk memperbarui database.
+    for (let attempt = 0; attempt < 8; attempt++) {
+        const transaction = await refreshPaymentTransaction(transactionId);
+
+        if (isTransactionPaid(transaction)) {
+            return transaction;
+        }
+
+        await new Promise(resolve => setTimeout(resolve, 1500));
+    }
+
+    return refreshPaymentTransaction(transactionId);
+}
+
+    
+async function processPayment() {
+    if (!isCustomerAccount()) {
+        denyBookingForNonCustomer();
+        return;
+    }
+
+    const transactionId = sessionStorage.getItem(KEYS.transactionId);
+    let transaction = readTransaction();
+
+    if (!transactionId || !transaction) {
+        return window.alert('Transaksi tidak ditemukan. Buat booking terlebih dahulu.');
+    }
+
+    if (isTransactionPaid(transaction)) {
+        return window.alert('Transaksi ini sudah lunas.');
+    }
+
+    const button = $('#btnKonfirmasiBayar');
+
+    if (button) {
+        button.disabled = true;
+        button.textContent = 'Menyiapkan pembayaran...';
+    }
+
+    try {
+        // Ambil metode pembayaran yang sedang dipilih.
+        const selectedMethod =
+            $('.payment-method-btn.active')?.dataset.method || 'bca';
+
+        // Backend membuat atau mengembalikan sesi pembayaran.
+        const created = await API.createPayment(
+            transactionId,
+            { metode: selectedMethod }
+        );
+
+        const gateway = created.payment_gateway || {};
+
+        // CASH tidak melalui Midtrans.
+        if (gateway.provider === 'manual') {
+            addStatusNotice(
+                $('.booking-page-container') || $('main'),
+                'Permintaan pembayaran tunai berhasil dicatat. Silakan lakukan pembayaran kepada pengelola di lokasi untuk konfirmasi.',
+                'info'
+            );
+
+            if (created.data) {
+                transaction.pembayaran = [
+                    ...(transaction.pembayaran || []).filter(
+                        item => item.pembayaran_id !== created.data.pembayaran_id
+                    ),
+                    created.data
+                ];
+
+                saveTransaction(transaction);
+            }
+
             return;
         }
-        const transId = sessionStorage.getItem(KEYS.transactionId);
-        let transaction = readTransaction();
-        if (!transId || !transaction)
-            return window.alert('Transaksi tidak ditemukan. Buat booking terlebih dahulu.');
-        if (transaction.status === 'lunas')
-            return window.alert('Transaksi ini sudah lunas.');
-        const button = $('#btnKonfirmasiBayar');
+
+        const snapToken = gateway.snap_token;
+        const clientKey = gateway.client_key;
+        const isProduction = gateway.mode === 'production';
+
+        if (!snapToken || !clientKey) {
+            throw new Error(
+                'Snap Token atau Client Key tidak diterima dari backend.'
+            );
+        }
+
+        // Muat Snap.js sesuai lingkungan Midtrans.
+        await loadMidtransSnap(clientKey, isProduction);
+
         if (button) {
-            button.disabled = true;
-            button.textContent = 'Memproses pembayaran demo...';
+            button.textContent = 'Menunggu pembayaran...';
         }
-        try {
-            let pending = (transaction.pembayaran || []).find((item) => item.status === 'menunggu');
-            if (!pending) {
-                const selected = $('.payment-method-btn.active')?.dataset.method || 'bca';
-                const created = await API.createPayment(transId, { metode: selected });
-                pending = created.data;
+
+        // Tampilkan popup Midtrans.
+        window.snap.pay(snapToken, {
+            language: 'id',
+
+            onSuccess: async function(result) {
+                addStatusNotice(
+                    $('.booking-page-container') || $('main'),
+                    'Pembayaran diterima oleh Midtrans. Sistem sedang memverifikasi status pembayaran.',
+                    'info'
+                );
+
+                try {
+                    const latest = await waitForPaymentConfirmation(transactionId);
+
+                    if (isTransactionPaid(latest)) {
+                        const modal = $('#modalPembayaranBerhasil');
+
+                        if (modal) {
+                            modal.classList.add('active');
+                        }
+
+                        fillPaymentPage(latest);
+                    } else {
+                        addStatusNotice(
+                            $('.booking-page-container') || $('main'),
+                            'Pembayaran telah diterima pada Snap, tetapi konfirmasi server masih diproses. Silakan periksa kembali halaman riwayat pembayaran.',
+                            'info'
+                        );
+                    }
+                } catch (error) {
+                    showError(error);
+                }
+            },
+
+            onPending: async function(result) {
+                try {
+                    transaction = await refreshPaymentTransaction(transactionId);
+                } catch (error) {
+                    console.error('Gagal memperbarui transaksi:', error);
+                }
+
+                addStatusNotice(
+                    $('.booking-page-container') || $('main'),
+                    'Pembayaran masih menunggu penyelesaian. Ikuti instruksi pembayaran yang ditampilkan Midtrans.',
+                    'info'
+                );
+            },
+
+            onError: async function(result) {
+                try {
+                    transaction = await refreshPaymentTransaction(transactionId);
+                } catch (error) {
+                    console.error('Gagal memperbarui status transaksi:', error);
+                }
+
+                const message = result?.status_message ||
+                    'Pembayaran gagal diproses. Silakan coba kembali.';
+
+                addStatusNotice(
+                    $('.booking-page-container') || $('main'),
+                    message,
+                    'error'
+                );
+            },
+
+            onClose: function() {
+                addStatusNotice(
+                    $('.booking-page-container') || $('main'),
+                    'Popup pembayaran ditutup sebelum proses selesai. Status pembayaran tetap menunggu sampai ada konfirmasi dari Midtrans.',
+                    'info'
+                );
             }
-            const confirmed = await API.confirmDemoPayment(pending.pembayaran_id);
-            const payment = confirmed.data;
-            const original = readTransaction() || transaction;
-            // mock-confirm may return only a short transaction summary. Merge it into the full booking record.
-            transaction = { ...original, ...(payment.transaksi || {}) };
-            transaction.status = payment.transaksi?.status || (payment.status === 'berhasil' ? 'lunas' : original.status);
-            transaction.pembayaran = [payment];
-            saveTransaction(transaction);
-            fillPaymentPage(transaction);
-            const modal = $('#modalPembayaranBerhasil');
-            if (modal)
-                modal.classList.add('active');
-        }
-        catch (error) {
-            showError(error);
-        }
-        finally {
-            if (button) {
-                const isPaid = transaction.status === 'lunas' || (transaction.pembayaran || []).some((p) => p.status === 'berhasil');
-                button.disabled = isPaid;
-                button.textContent = isPaid ? 'Pembayaran Sudah Lunas' : 'Konfirmasi Pembayaran (Demo Lokal)';
-            }
+        });
+
+    } catch (error) {
+        showError(error);
+    } finally {
+        if (button) {
+            button.disabled = false;
+
+            const latest = readTransaction();
+
+            button.textContent = isTransactionPaid(latest)
+                ? 'Pembayaran Sudah Lunas'
+                : 'Bayar dengan Midtrans';
         }
     }
+}
+
     async function loadHistory() {
         const list = $('.history-items-list');
         if (!list)
